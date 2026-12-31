@@ -6,6 +6,7 @@ import androidx.core.content.ContextCompat
 import com.amrnasser.barq.data.ConfigStore
 import com.amrnasser.barq.data.LibraryStore
 import com.amrnasser.barq.data.MediaStorageHelper
+import com.amrnasser.barq.data.WebCookieExporter
 import com.amrnasser.barq.i18n.ltr
 import com.amrnasser.barq.models.AppConfig
 import com.amrnasser.barq.models.DownloadStatus
@@ -33,7 +34,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.jsonPrimitive
 import java.io.File
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -145,7 +150,7 @@ class DownloadQueueManager(
         val cfg = configStore.current()
         val safeFolder = TempFileCleaner.sanitizeFolderName(subFolderName.ifBlank { playlistTitle })
         val plDir = File(MediaStorageHelper.getStagingRoot(context), safeFolder).apply { mkdirs() }
-        val groupId = java.util.UUID.randomUUID().toString().replace("-", "").take(10)
+        val groupId = UUID.randomUUID().toString().replace("-", "").take(10)
 
         val created = entries.map { e ->
             createTask(
@@ -209,6 +214,22 @@ class DownloadQueueManager(
         return task.copy(metaInfoText = buildMetaInfo(task))
     }
 
+    fun applyTaskOptions(taskId: String, opts: TaskCustomOptions) {
+        updateTask(taskId) { cur ->
+            if (cur.status == DownloadStatus.DOWNLOADING || cur.status == DownloadStatus.COMPLETED) return@updateTask cur
+            val next = cur.copy(
+                customFileName = TempFileCleaner.sanitizeFileStem(opts.customFileName),
+                qualityKey = opts.qualityKey.ifBlank { cur.qualityKey },
+                customFormatSpec = if (opts.qualityKey.isNotBlank() && opts.qualityKey != cur.qualityKey) "" else cur.customFormatSpec,
+                segmentsCount = opts.segmentsCount?.coerceIn(1, 16) ?: cur.segmentsCount,
+                speedLimitKbps = opts.speedLimitKbps?.coerceAtLeast(0) ?: cur.speedLimitKbps,
+                clipSection = opts.clipSection.trim(),
+                useArchive = opts.useArchive ?: cur.useArchive
+            )
+            next.copy(metaInfoText = buildMetaInfo(next))
+        }
+    }
+
     fun submitQualitySelection(option: QualityOptionItem?) {
         _activePrompt.value = null
         promptDeferred?.complete(option)
@@ -261,9 +282,10 @@ class DownloadQueueManager(
                 if (rj.pauseRequested.get() || rj.cancelRequested.get()) throw CancellationException()
 
                 jsonRes.getOrNull()?.let { root ->
-                    val pTitle = root["title"]?.toString()?.trim('"')?.ifBlank { task.title } ?: task.title
-                    val pChannel = root["channel"]?.toString()?.trim('"') ?: ""
-                    val pDur = root["duration"]?.toString()?.toDoubleOrNull()
+                    val pTitle = root["title"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: task.title
+                    val pChannel = root["channel"]?.jsonPrimitive?.contentOrNull
+                        ?: root["uploader"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    val pDur = root["duration"]?.jsonPrimitive?.doubleOrNull
                     updateTask(taskId) { it.copy(title = pTitle) }
 
                     val avail = QualityResolver.extractAvailableQualities(root, task.audioLang, cfg.language)
@@ -407,7 +429,6 @@ class DownloadQueueManager(
 
             if (rj.pauseRequested.get() || rj.cancelRequested.get()) throw CancellationException()
 
-            // التقاط المسار من stdout في حال لم يمر عبر الـ callback
             if (detectedFile.isBlank()) {
                 resp.out.lineSequence().forEach { ln ->
                     if (ln.startsWith("BARQ_FILE|")) detectedFile = ln.removePrefix("BARQ_FILE|").trim()
@@ -428,6 +449,7 @@ class DownloadQueueManager(
                     context = context,
                     stagedFile = stagedFile,
                     thumbsDir = libraryStore.thumbsDir,
+                    sidecarsRoot = libraryStore.sidecarsRoot,
                     subFolder = latestTask.playlistTitle,
                     fallbackTitle = latestTask.effectiveName,
                     webpageUrl = latestTask.url,
@@ -462,7 +484,7 @@ class DownloadQueueManager(
             if (rj.pauseRequested.get() || rj.cancelRequested.get()) {
                 applyStopState(taskId, rj)
             } else {
-                val msg = com.amrnasser.barq.data.WebCookieExporter.formatYtDlpError(e.message, isAr())
+                val msg = WebCookieExporter.formatYtDlpError(e.message, isAr())
                 updateTask(taskId) {
                     it.copy(
                         status = DownloadStatus.FAILED,
@@ -509,6 +531,34 @@ class DownloadQueueManager(
             DownloadStatus.DOWNLOADING, DownloadStatus.QUEUED -> pauseTask(taskId)
             DownloadStatus.PAUSED, DownloadStatus.FAILED, DownloadStatus.CANCELLED -> resumeTask(taskId)
             DownloadStatus.COMPLETED -> Unit
+        }
+    }
+
+    fun toggleGroupPause(groupId: String) {
+        val groupItems = _tasks.value.filter { it.groupId == groupId }
+        val anyRunningOrQueued = groupItems.any { it.status == DownloadStatus.DOWNLOADING || it.status == DownloadStatus.QUEUED }
+        groupItems.forEach { item ->
+            if (anyRunningOrQueued && (item.status == DownloadStatus.DOWNLOADING || item.status == DownloadStatus.QUEUED)) {
+                pauseTask(item.id)
+            } else if (!anyRunningOrQueued && (item.status == DownloadStatus.PAUSED || item.status == DownloadStatus.FAILED || item.status == DownloadStatus.CANCELLED)) {
+                resumeTask(item.id)
+            }
+        }
+    }
+
+    fun cancelOrRemoveGroup(groupId: String) {
+        val groupItems = _tasks.value.filter { it.groupId == groupId }
+        val anyActive = groupItems.any { runningJobs.containsKey(it.id) }
+        groupItems.forEach { item ->
+            val rj = runningJobs[item.id]
+            if (rj != null) {
+                rj.cancelRequested.set(true)
+                runCatching { YoutubeDL.getInstance().destroyProcessById(item.id) }
+                rj.job?.cancel()
+            }
+        }
+        if (!anyActive) {
+            _tasks.update { list -> list.filterNot { it.groupId == groupId } }
         }
     }
 
@@ -606,7 +656,7 @@ class DownloadQueueManager(
         parts += qLabel
         if (task.clipSection.isNotBlank()) parts += ltr("✂ ${task.clipSection}")
         if (task.speedLimitKbps > 0) parts += ltr("⚡ ${task.speedLimitKbps} KB/s")
-        if (task.playlistTitle.isNotBlank()) parts += "📁 ${task.playlistTitle}"
+        if (task.customFileName.isNotBlank()) parts += "✎ ${task.customFileName}"
         return parts.joinToString("  •  ")
     }
 }

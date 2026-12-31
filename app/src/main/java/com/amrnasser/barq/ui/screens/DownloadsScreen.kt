@@ -22,8 +22,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.PlaylistPlay
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Tune
@@ -33,6 +37,7 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -44,6 +49,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -57,18 +63,34 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.amrnasser.barq.engine.EngineStatus
 import com.amrnasser.barq.i18n.BarqStrings
+import com.amrnasser.barq.i18n.ltr
 import com.amrnasser.barq.models.DownloadStatus
 import com.amrnasser.barq.models.DownloadTaskItem
 import com.amrnasser.barq.ui.BarqViewModel
 import com.amrnasser.barq.ui.dialogs.QUALITY_ITEMS
 import com.amrnasser.barq.ui.theme.BarqThemes
 import com.amrnasser.barq.ui.theme.LocalBarqPalette
+import kotlin.math.roundToInt
 
 private val FPS_ITEMS = listOf(
     Triple("prefer60", "60 فريم لو متاح", "Prefer 60 FPS"),
     Triple("max30", "30 فريم كحد أقصى", "Max 30 FPS"),
     Triple("force60", "أولوية 60 فريم", "Prioritize 60 FPS")
 )
+
+private sealed interface QueueEntry {
+    val key: String
+    data class Single(val task: DownloadTaskItem) : QueueEntry {
+        override val key: String = "s_${task.id}"
+    }
+    data class Group(
+        val groupId: String,
+        val title: String,
+        val items: List<DownloadTaskItem>
+    ) : QueueEntry {
+        override val key: String = "g_$groupId"
+    }
+}
 
 @Composable
 fun DownloadsScreen(vm: BarqViewModel) {
@@ -85,12 +107,31 @@ fun DownloadsScreen(vm: BarqViewModel) {
     val isAr = cfg.language != "en"
     var qExpanded by remember { mutableStateOf(false) }
     var fExpanded by remember { mutableStateOf(false) }
+    val expandedGroups = remember { mutableStateMapOf<String, Boolean>() }
+
+    val queueEntries = remember(tasks) {
+        val seenGroups = HashSet<String>()
+        val out = mutableListOf<QueueEntry>()
+        for (t in tasks) {
+            val gid = t.groupId
+            if (gid == null) {
+                out += QueueEntry.Single(t)
+            } else if (seenGroups.add(gid)) {
+                val children = tasks.filter { it.groupId == gid }.sortedBy { it.index ?: Int.MAX_VALUE }
+                out += QueueEntry.Group(
+                    groupId = gid,
+                    title = t.playlistTitle.ifBlank { "Playlist" },
+                    items = children
+                )
+            }
+        }
+        out
+    }
 
     Column(
         modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // شريط حالة المحرك عند التهيئة أو الخطأ
         if (engineStatus != EngineStatus.READY) {
             Surface(
                 shape = RoundedCornerShape(10.dp),
@@ -182,7 +223,6 @@ fun DownloadsScreen(vm: BarqViewModel) {
                     }
                 }
 
-                // اختيار الجودة والفريمات والبلايليست سريعاً
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -258,7 +298,6 @@ fun DownloadsScreen(vm: BarqViewModel) {
             }
         }
 
-        // شريط التحكم في الطابور
         if (tasks.isNotEmpty()) {
             Row(
                 Modifier.fillMaxWidth(),
@@ -280,8 +319,7 @@ fun DownloadsScreen(vm: BarqViewModel) {
             }
         }
 
-        // قائمة التحميلات
-        if (tasks.isEmpty()) {
+        if (queueEntries.isEmpty()) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Text(
                     text = BarqStrings.get(cfg.language, "dl_empty"),
@@ -296,12 +334,162 @@ fun DownloadsScreen(vm: BarqViewModel) {
                 verticalArrangement = Arrangement.spacedBy(8.dp),
                 contentPadding = PaddingValues(bottom = 16.dp)
             ) {
-                items(tasks, key = { it.id }) { task ->
-                    DownloadTaskCard(
-                        task = task,
-                        onTogglePause = { vm.toggleTaskPause(task.id) },
-                        onCancelRemove = { vm.cancelOrRemoveTask(task.id) }
-                    )
+                items(queueEntries, key = { it.key }) { entry ->
+                    when (entry) {
+                        is QueueEntry.Single -> DownloadTaskCard(
+                            task = entry.task,
+                            isChild = false,
+                            onEdit = { vm.startEditTask(entry.task) },
+                            onTogglePause = { vm.toggleTaskPause(entry.task.id) },
+                            onCancelRemove = { vm.cancelOrRemoveTask(entry.task.id) }
+                        )
+                        is QueueEntry.Group -> PlaylistGroupCard(
+                            group = entry,
+                            isAr = isAr,
+                            expanded = expandedGroups[entry.groupId] == true,
+                            onToggleExpand = { expandedGroups[entry.groupId] = expandedGroups[entry.groupId] != true },
+                            onToggleGroupPause = { vm.toggleGroupPause(entry.groupId) },
+                            onCancelGroup = { vm.cancelOrRemoveGroup(entry.groupId) },
+                            onEditItem = { vm.startEditTask(it) },
+                            onToggleItemPause = { vm.toggleTaskPause(it) },
+                            onCancelItem = { vm.cancelOrRemoveTask(it) }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PlaylistGroupCard(
+    group: QueueEntry.Group,
+    isAr: Boolean,
+    expanded: Boolean,
+    onToggleExpand: () -> Unit,
+    onToggleGroupPause: () -> Unit,
+    onCancelGroup: () -> Unit,
+    onEditItem: (DownloadTaskItem) -> Unit,
+    onToggleItemPause: (String) -> Unit,
+    onCancelItem: (String) -> Unit
+) {
+    val pal = LocalBarqPalette.current
+    val total = group.items.size
+    val done = group.items.count { it.status == DownloadStatus.COMPLETED }
+    val active = group.items.count { it.status == DownloadStatus.DOWNLOADING }
+    val queued = group.items.count { it.status == DownloadStatus.QUEUED }
+    val paused = group.items.count { it.status == DownloadStatus.PAUSED }
+    val failed = group.items.count { it.status == DownloadStatus.FAILED }
+    val overallPct = if (total > 0) {
+        group.items.map { if (it.status == DownloadStatus.COMPLETED) 100 else it.progress }.average().roundToInt()
+    } else 0
+
+    val badgeKey = when {
+        done == total -> "done"
+        active > 0 -> "video"
+        queued > 0 -> "idle"
+        paused > 0 -> "paused"
+        failed > 0 -> "failed"
+        else -> "cancelled"
+    }
+    val (badgeBg, badgeFg) = BarqThemes.badgeColors(badgeKey, pal.isDark)
+
+    val subText = when {
+        done == total -> if (isAr) "اكتمل تحميل جميع الفيديوهات ($total)" else "All $total videos completed"
+        active > 0 -> if (isAr) "نشط: $active • مكتمل: $done • متبقي: ${queued + paused}" else "Active: $active • Done: $done • Remaining: ${queued + paused}"
+        paused > 0 && queued == 0 -> if (isAr) "متوقف مؤقتاً ($paused) — اضغط ▶ للاستئناف" else "$paused paused — tap ▶ to resume"
+        failed > 0 && queued == 0 -> if (isAr) "مكتمل: $done • فشل: $failed" else "Done: $done • Failed: $failed"
+        else -> if (isAr) "في الانتظار: $queued • مكتمل: $done" else "Queued: $queued • Done: $done"
+    }
+    val showPause = done < total
+    val isPauseIcon = active > 0 || queued > 0
+
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = pal.card,
+        border = BorderStroke(1.3.dp, pal.accent),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.fillMaxWidth().clickable { onToggleExpand() }
+            ) {
+                Icon(
+                    imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                    contentDescription = "Expand",
+                    tint = pal.accentText,
+                    modifier = Modifier.size(22.dp)
+                )
+                Icon(
+                    imageVector = Icons.Rounded.PlaylistPlay,
+                    contentDescription = null,
+                    tint = pal.accent,
+                    modifier = Modifier.size(20.dp)
+                )
+                Text(
+                    text = if (isAr) "بلايليست: ${group.title}" else "Playlist: ${group.title}",
+                    color = pal.accentText,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 13.5.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(badgeBg)
+                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                ) {
+                    Text(ltr("$done/$total"), color = badgeFg, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+
+            LinearProgressIndicator(
+                progress = { (overallPct / 100f).coerceIn(0f, 1f) },
+                color = pal.accent,
+                trackColor = pal.progBg,
+                modifier = Modifier.fillMaxWidth().height(7.dp).clip(RoundedCornerShape(4.dp))
+            )
+
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = subText,
+                    color = pal.textMuted,
+                    fontSize = 11.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                if (showPause) {
+                    IconButton(onClick = onToggleGroupPause, modifier = Modifier.size(34.dp)) {
+                        Icon(
+                            imageVector = if (isPauseIcon) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                            contentDescription = "Pause/Resume Group",
+                            tint = pal.text,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+                IconButton(onClick = onCancelGroup, modifier = Modifier.size(34.dp)) {
+                    Icon(Icons.Rounded.Close, contentDescription = "Cancel Group", tint = pal.dangerText, modifier = Modifier.size(20.dp))
+                }
+            }
+
+            if (expanded) {
+                HorizontalDivider(color = pal.border)
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    group.items.forEach { child ->
+                        DownloadTaskCard(
+                            task = child,
+                            isChild = true,
+                            onEdit = { onEditItem(child) },
+                            onTogglePause = { onToggleItemPause(child.id) },
+                            onCancelRemove = { onCancelItem(child.id) }
+                        )
+                    }
                 }
             }
         }
@@ -311,6 +499,8 @@ fun DownloadsScreen(vm: BarqViewModel) {
 @Composable
 private fun DownloadTaskCard(
     task: DownloadTaskItem,
+    isChild: Boolean,
+    onEdit: () -> Unit,
     onTogglePause: () -> Unit,
     onCancelRemove: () -> Unit
 ) {
@@ -324,20 +514,21 @@ private fun DownloadTaskCard(
         DownloadStatus.QUEUED -> "idle"
     }
     val (badgeBg, badgeFg) = BarqThemes.badgeColors(badgeKey, pal.isDark)
+    val canEdit = task.status != DownloadStatus.DOWNLOADING && task.status != DownloadStatus.COMPLETED
 
     Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = pal.card,
+        shape = RoundedCornerShape(if (isChild) 9.dp else 12.dp),
+        color = if (isChild) pal.cardAlt else pal.card,
         border = BorderStroke(1.dp, pal.border),
         modifier = Modifier.fillMaxWidth()
     ) {
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Column(Modifier.padding(if (isChild) 10.dp else 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
                     text = task.displayTitle,
                     color = pal.text,
                     fontWeight = FontWeight.Bold,
-                    fontSize = 13.5.sp,
+                    fontSize = if (isChild) 12.5.sp else 13.5.sp,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
@@ -380,6 +571,11 @@ private fun DownloadTaskCard(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
+                if (canEdit) {
+                    IconButton(onClick = onEdit, modifier = Modifier.size(34.dp)) {
+                        Icon(Icons.Rounded.Edit, contentDescription = "Edit Task", tint = pal.textMuted, modifier = Modifier.size(18.dp))
+                    }
+                }
                 if (task.status != DownloadStatus.COMPLETED) {
                     IconButton(onClick = onTogglePause, modifier = Modifier.size(34.dp)) {
                         val icon = when (task.status) {

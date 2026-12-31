@@ -6,6 +6,7 @@ import android.net.Uri
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -54,6 +55,7 @@ import com.amrnasser.barq.models.LibraryRecord
 import com.amrnasser.barq.ui.BarqViewModel
 import com.amrnasser.barq.ui.theme.LocalBarqPalette
 import java.io.File
+import kotlin.math.roundToInt
 
 @Composable
 fun LibraryScreen(vm: BarqViewModel) {
@@ -74,7 +76,9 @@ fun LibraryScreen(vm: BarqViewModel) {
             }
             val matchQuery = q.isEmpty() ||
                 rec.title.lowercase().contains(q) ||
-                rec.channel.lowercase().contains(q)
+                rec.channel.lowercase().contains(q) ||
+                rec.description.lowercase().contains(q) ||
+                rec.fileName.lowercase().contains(q)
             matchType && matchQuery
         }
     }
@@ -123,9 +127,10 @@ fun LibraryScreen(vm: BarqViewModel) {
                         rec = rec,
                         exists = exists,
                         isAr = cfg.language != "en",
-                        onPlay = { openMedia(context, rec, false) },
-                        onShare = { openMedia(context, rec, true) },
-                        onRemove = { vm.removeLibraryItem(rec.id) }
+                        onOpenDetails = { vm.openLibraryDetails(rec) },
+                        onPlay = { openMediaFile(context, rec, false) },
+                        onShare = { openMediaFile(context, rec, true) },
+                        onRemove = { vm.removeLibraryItem(rec.id, deleteMediaFile = false) }
                     )
                 }
             }
@@ -138,6 +143,7 @@ private fun LibraryItemCard(
     rec: LibraryRecord,
     exists: Boolean,
     isAr: Boolean,
+    onOpenDetails: () -> Unit,
     onPlay: () -> Unit,
     onShare: () -> Unit,
     onRemove: () -> Unit
@@ -147,7 +153,7 @@ private fun LibraryItemCard(
         shape = RoundedCornerShape(12.dp),
         color = pal.card,
         border = BorderStroke(1.dp, pal.border),
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier.fillMaxWidth().clickable { onOpenDetails() }
     ) {
         Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(
@@ -185,10 +191,14 @@ private fun LibraryItemCard(
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
+                val fpsTag = if (!rec.isAudio && (rec.fps ?: 0.0) >= 45.0) "@${rec.fps!!.roundToInt()}fps" else ""
+                val codecTag = if (!rec.isAudio && rec.vcodec != "—") " • ${ltr(rec.vcodec)}" else ""
                 Text(
-                    text = "${ltr(rec.resolution)} • ${FormatHelper.formatDuration(rec.duration)} • ${FormatHelper.formatBytes(rec.fileSize.toDouble())}",
+                    text = "${ltr(rec.resolution + fpsTag)}$codecTag • ${FormatHelper.formatDuration(rec.duration)} • ${FormatHelper.formatBytes(rec.fileSize.toDouble())}",
                     color = pal.textMuted,
-                    fontSize = 11.sp
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
                 if (!exists) {
                     Text(
@@ -196,27 +206,33 @@ private fun LibraryItemCard(
                         color = pal.warnText,
                         fontSize = 11.sp
                     )
+                } else if (rec.channel != "—") {
+                    Text(
+                        text = rec.channel,
+                        color = pal.accentText,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
 
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Row {
-                    IconButton(onClick = onPlay, enabled = exists, modifier = Modifier.size(34.dp)) {
-                        Icon(Icons.Rounded.PlayArrow, contentDescription = "Play", tint = pal.accent, modifier = Modifier.size(22.dp))
-                    }
-                    IconButton(onClick = onShare, enabled = exists, modifier = Modifier.size(34.dp)) {
-                        Icon(Icons.Rounded.Share, contentDescription = "Share", tint = pal.textMuted, modifier = Modifier.size(18.dp))
-                    }
-                    IconButton(onClick = onRemove, modifier = Modifier.size(34.dp)) {
-                        Icon(Icons.Rounded.Delete, contentDescription = "Delete", tint = pal.dangerText, modifier = Modifier.size(18.dp))
-                    }
+            Row {
+                IconButton(onClick = onPlay, enabled = exists, modifier = Modifier.size(34.dp)) {
+                    Icon(Icons.Rounded.PlayArrow, contentDescription = "Play", tint = pal.accent, modifier = Modifier.size(22.dp))
+                }
+                IconButton(onClick = onShare, enabled = exists, modifier = Modifier.size(34.dp)) {
+                    Icon(Icons.Rounded.Share, contentDescription = "Share", tint = pal.textMuted, modifier = Modifier.size(18.dp))
+                }
+                IconButton(onClick = onRemove, modifier = Modifier.size(34.dp)) {
+                    Icon(Icons.Rounded.Delete, contentDescription = "Delete", tint = pal.dangerText, modifier = Modifier.size(18.dp))
                 }
             }
         }
     }
 }
 
-private fun openMedia(context: Context, rec: LibraryRecord, share: Boolean) {
+internal fun openMediaFile(context: Context, rec: LibraryRecord, share: Boolean) {
     val uri: Uri = try {
         if (rec.filePath.startsWith("content://")) {
             Uri.parse(rec.filePath)

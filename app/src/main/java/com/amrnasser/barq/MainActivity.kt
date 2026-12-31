@@ -42,17 +42,26 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
+import com.amrnasser.barq.data.MediaStorageHelper
 import com.amrnasser.barq.i18n.BarqStrings
+import com.amrnasser.barq.models.TaskCustomOptions
 import com.amrnasser.barq.ui.BarqViewModel
+import com.amrnasser.barq.ui.dialogs.AppUpdateDialog
+import com.amrnasser.barq.ui.dialogs.ArchiveViewerDialog
+import com.amrnasser.barq.ui.dialogs.CookieLoginDialog
 import com.amrnasser.barq.ui.dialogs.DownloadOptionsDialog
+import com.amrnasser.barq.ui.dialogs.LibraryDetailDialog
 import com.amrnasser.barq.ui.dialogs.PlaylistSelectDialog
 import com.amrnasser.barq.ui.dialogs.QualitySelectDialog
 import com.amrnasser.barq.ui.dialogs.ShareQuickSheetDialog
@@ -60,14 +69,17 @@ import com.amrnasser.barq.ui.dialogs.ThemePickerDialog
 import com.amrnasser.barq.ui.screens.DownloadsScreen
 import com.amrnasser.barq.ui.screens.LibraryScreen
 import com.amrnasser.barq.ui.screens.SettingsScreen
+import com.amrnasser.barq.ui.screens.openMediaFile
 import com.amrnasser.barq.ui.theme.BarqTheme
 import com.amrnasser.barq.ui.theme.LocalBarqPalette
+import kotlinx.coroutines.delay
 
 class MainActivity : ComponentActivity() {
     companion object {
         const val EXTRA_PREFILL_URL = "com.amrnasser.barq.EXTRA_PREFILL_URL"
         const val EXTRA_AUTO_INSPECT = "com.amrnasser.barq.EXTRA_AUTO_INSPECT"
     }
+
     private val vm: BarqViewModel by viewModels()
 
     private val permissionLauncher = registerForActivityResult(
@@ -135,6 +147,9 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun BarqRootScreen(vm: BarqViewModel) {
     val pal = LocalBarqPalette.current
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+
     val cfg by vm.config.collectAsState()
     val libCount = vm.libraryRecords.collectAsState().value.size
     val snackbarMsg by vm.snackbarMsg.collectAsState()
@@ -142,12 +157,25 @@ private fun BarqRootScreen(vm: BarqViewModel) {
     val playlistProbe by vm.playlistProbe.collectAsState()
     val shareUrl by vm.shareSheetUrl.collectAsState()
     val showOptions by vm.showOptionsDialog.collectAsState()
+    val editingTask by vm.editingTask.collectAsState()
     val showThemes by vm.showThemeDialog.collectAsState()
     val showCookieWeb by vm.showCookieWebDialog.collectAsState()
+    val selectedLibRec by vm.selectedLibraryRecord.collectAsState()
+    val showArchive by vm.showArchiveDialog.collectAsState()
+    val archiveLines by vm.archiveLines.collectAsState()
+    val availableUpdate by vm.availableUpdate.collectAsState()
+    val updateProgress by vm.updateDownloadProgress.collectAsState()
     val pendingOpts by vm.pendingOptions.collectAsState()
 
     var selectedTab by remember { mutableIntStateOf(0) }
     val snackbarHostState = remember { SnackbarHostState() }
+
+    LaunchedEffect(Unit) {
+        delay(2500L)
+        if (vm.config.value.autoCheckAppUpdate) {
+            vm.checkForAppUpdate(silent = true)
+        }
+    }
 
     LaunchedEffect(snackbarMsg) {
         snackbarMsg?.let {
@@ -253,9 +281,28 @@ private fun BarqRootScreen(vm: BarqViewModel) {
         DownloadOptionsDialog(
             initial = pendingOpts,
             config = cfg,
+            isEditingExisting = false,
             onSave = { vm.savePendingOptions(it) },
             onReset = { vm.resetPendingOptions() },
             onDismiss = { vm.setShowOptionsDialog(false) }
+        )
+    }
+
+    editingTask?.let { task ->
+        DownloadOptionsDialog(
+            initial = TaskCustomOptions(
+                customFileName = task.customFileName,
+                qualityKey = task.qualityKey,
+                segmentsCount = task.segmentsCount,
+                speedLimitKbps = task.speedLimitKbps,
+                clipSection = task.clipSection,
+                useArchive = task.useArchive
+            ),
+            config = cfg,
+            isEditingExisting = true,
+            onSave = { opts -> vm.saveEditedTaskOptions(task.id, opts) },
+            onReset = {},
+            onDismiss = { vm.dismissEditTask() }
         )
     }
 
@@ -272,11 +319,50 @@ private fun BarqRootScreen(vm: BarqViewModel) {
     }
 
     if (showCookieWeb) {
-        com.amrnasser.barq.ui.dialogs.CookieLoginDialog(
+        CookieLoginDialog(
             lang = cfg.language,
             onSaved = { path, count -> vm.onWebCookiesSaved(path, count) },
             onError = { msg -> vm.showCookieError(msg) },
             onDismiss = { vm.setShowCookieWebDialog(false) }
+        )
+    }
+
+    selectedLibRec?.let { rec ->
+        val exists = remember(rec.filePath) { MediaStorageHelper.recordExists(context, rec.filePath) }
+        LibraryDetailDialog(
+            record = rec,
+            exists = exists,
+            lang = cfg.language,
+            onPlay = { openMediaFile(context, rec, false) },
+            onShare = { openMediaFile(context, rec, true) },
+            onCopyUrl = {
+                if (rec.webpageUrl.isNotBlank()) {
+                    clipboard.setText(AnnotatedString(rec.webpageUrl))
+                    vm.showMessage(if (cfg.language == "ar") "تم نسخ الرابط ✓" else "URL copied ✓")
+                }
+            },
+            onDeleteEntry = { vm.removeLibraryItem(rec.id, deleteMediaFile = false) },
+            onDeleteDisk = { vm.removeLibraryItem(rec.id, deleteMediaFile = true) },
+            onDismiss = { vm.closeLibraryDetails() }
+        )
+    }
+
+    if (showArchive) {
+        ArchiveViewerDialog(
+            lines = archiveLines,
+            lang = cfg.language,
+            onClear = { vm.clearArchive() },
+            onDismiss = { vm.dismissArchiveDialog() }
+        )
+    }
+
+    availableUpdate?.let { upd ->
+        AppUpdateDialog(
+            info = upd,
+            downloadProgress = updateProgress,
+            lang = cfg.language,
+            onInstall = { vm.downloadAndInstallUpdate() },
+            onDismiss = { vm.dismissUpdateDialog() }
         )
     }
 }

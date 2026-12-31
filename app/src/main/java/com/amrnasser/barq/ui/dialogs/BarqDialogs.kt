@@ -372,6 +372,7 @@ fun PlaylistSelectDialog(
 fun DownloadOptionsDialog(
     initial: TaskCustomOptions,
     config: AppConfig,
+    isEditingExisting: Boolean = false,
     onSave: (TaskCustomOptions) -> Unit,
     onReset: () -> Unit,
     onDismiss: () -> Unit
@@ -398,7 +399,7 @@ fun DownloadOptionsDialog(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
-                    text = BarqStrings.get(config.language, "opts_title"),
+                    text = BarqStrings.get(config.language, if (isEditingExisting) "opts_edit_task" else "opts_title"),
                     color = pal.accentText,
                     fontWeight = FontWeight.Bold,
                     fontSize = 15.5.sp
@@ -453,8 +454,12 @@ fun DownloadOptionsDialog(
                 }
 
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    TextButton(onClick = onReset) {
-                        Text(BarqStrings.get(config.language, "btn_reset"), color = pal.warnText)
+                    if (!isEditingExisting) {
+                        TextButton(onClick = onReset) {
+                            Text(BarqStrings.get(config.language, "btn_reset"), color = pal.warnText)
+                        }
+                    } else {
+                        Spacer(Modifier.width(1.dp))
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         TextButton(onClick = onDismiss) { Text(BarqStrings.get(config.language, "btn_cancel"), color = pal.textMuted) }
@@ -465,11 +470,11 @@ fun DownloadOptionsDialog(
                                 onSave(
                                     TaskCustomOptions(
                                         customFileName = fileName.trim(),
-                                        qualityKey = if (quality != config.quality) quality else "",
-                                        segmentsCount = if (seg != null && seg != config.segmentsCount) seg else null,
-                                        speedLimitKbps = if (spd != null && spd != config.speedLimitKbps) spd else null,
+                                        qualityKey = if (isEditingExisting || quality != config.quality) quality else "",
+                                        segmentsCount = if (isEditingExisting || (seg != null && seg != config.segmentsCount)) seg else null,
+                                        speedLimitKbps = if (isEditingExisting || (spd != null && spd != config.speedLimitKbps)) spd else null,
                                         clipSection = clip.trim(),
-                                        useArchive = if (useArchive != config.useArchive) useArchive else null
+                                        useArchive = if (isEditingExisting || useArchive != config.useArchive) useArchive else null
                                     )
                                 )
                             },
@@ -531,7 +536,6 @@ fun ThemePickerDialog(
                                 .clickable { onSelect(meta.key) }
                                 .padding(horizontal = 12.dp, vertical = 10.dp)
                         ) {
-                            // معاينة لون الثيم (الخلفية + اللون الأساسي)
                             Row(
                                 modifier = Modifier
                                     .size(28.dp)

@@ -6,9 +6,14 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.amrnasser.barq.BarqApp
 import com.amrnasser.barq.data.MediaStorageHelper
+import com.amrnasser.barq.data.WebCookieExporter
+import com.amrnasser.barq.engine.AppUpdateInfo
+import com.amrnasser.barq.engine.AppUpdateService
 import com.amrnasser.barq.engine.UrlInspector
 import com.amrnasser.barq.models.AppConfig
+import com.amrnasser.barq.models.DownloadTaskItem
 import com.amrnasser.barq.models.FormatHelper
+import com.amrnasser.barq.models.LibraryRecord
 import com.amrnasser.barq.models.PlaylistEntryItem
 import com.amrnasser.barq.models.ProbeResult
 import com.amrnasser.barq.models.QualityOptionItem
@@ -33,6 +38,9 @@ class BarqViewModel(application: Application) : AndroidViewModel(application) {
     private val _pendingOptions = MutableStateFlow(TaskCustomOptions())
     val pendingOptions: StateFlow<TaskCustomOptions> = _pendingOptions.asStateFlow()
 
+    private val _editingTask = MutableStateFlow<DownloadTaskItem?>(null)
+    val editingTask: StateFlow<DownloadTaskItem?> = _editingTask.asStateFlow()
+
     private val _isProbing = MutableStateFlow(false)
     val isProbing: StateFlow<Boolean> = _isProbing.asStateFlow()
 
@@ -51,6 +59,27 @@ class BarqViewModel(application: Application) : AndroidViewModel(application) {
     private val _showCookieWebDialog = MutableStateFlow(false)
     val showCookieWebDialog: StateFlow<Boolean> = _showCookieWebDialog.asStateFlow()
 
+    private val _selectedLibraryRecord = MutableStateFlow<LibraryRecord?>(null)
+    val selectedLibraryRecord: StateFlow<LibraryRecord?> = _selectedLibraryRecord.asStateFlow()
+
+    private val _archiveCount = MutableStateFlow(0)
+    val archiveCount: StateFlow<Int> = _archiveCount.asStateFlow()
+
+    private val _showArchiveDialog = MutableStateFlow(false)
+    val showArchiveDialog: StateFlow<Boolean> = _showArchiveDialog.asStateFlow()
+
+    private val _archiveLines = MutableStateFlow<List<String>>(emptyList())
+    val archiveLines: StateFlow<List<String>> = _archiveLines.asStateFlow()
+
+    private val _availableUpdate = MutableStateFlow<AppUpdateInfo?>(null)
+    val availableUpdate: StateFlow<AppUpdateInfo?> = _availableUpdate.asStateFlow()
+
+    private val _isCheckingUpdate = MutableStateFlow(false)
+    val isCheckingUpdate: StateFlow<Boolean> = _isCheckingUpdate.asStateFlow()
+
+    private val _updateDownloadProgress = MutableStateFlow<Int?>(null)
+    val updateDownloadProgress: StateFlow<Int?> = _updateDownloadProgress.asStateFlow()
+
     private val _isUpdatingEngine = MutableStateFlow(false)
     val isUpdatingEngine: StateFlow<Boolean> = _isUpdatingEngine.asStateFlow()
 
@@ -63,6 +92,10 @@ class BarqViewModel(application: Application) : AndroidViewModel(application) {
     private val _libraryFilter = MutableStateFlow("all")
     val libraryFilter: StateFlow<String> = _libraryFilter.asStateFlow()
 
+    init {
+        refreshArchiveCount()
+    }
+
     private fun isAr() = config.value.language != "en"
     private fun tr(ar: String, en: String) = if (isAr()) ar else en
 
@@ -72,9 +105,19 @@ class BarqViewModel(application: Application) : AndroidViewModel(application) {
     fun setShowOptionsDialog(show: Boolean) { _showOptionsDialog.value = show }
     fun setShowThemeDialog(show: Boolean) { _showThemeDialog.value = show }
     fun setShowCookieWebDialog(show: Boolean) { _showCookieWebDialog.value = show }
+    fun openLibraryDetails(rec: LibraryRecord) { _selectedLibraryRecord.value = rec }
+    fun closeLibraryDetails() { _selectedLibraryRecord.value = null }
+    fun startEditTask(task: DownloadTaskItem) { _editingTask.value = task }
+    fun dismissEditTask() { _editingTask.value = null }
     fun consumeSnackbar() { _snackbarMsg.value = null }
     fun dismissPlaylistDialog() { _playlistProbe.value = null }
     fun dismissShareSheet() { _shareSheetUrl.value = null }
+    fun dismissArchiveDialog() { _showArchiveDialog.value = false }
+    fun dismissUpdateDialog() {
+        if (_updateDownloadProgress.value == null) _availableUpdate.value = null
+    }
+
+    fun showMessage(msg: String) { _snackbarMsg.value = msg }
 
     fun openFromShareSheet(url: String, autoInspect: Boolean) {
         _urlInput.value = url
@@ -102,6 +145,12 @@ class BarqViewModel(application: Application) : AndroidViewModel(application) {
     fun resetPendingOptions() {
         _pendingOptions.value = TaskCustomOptions()
         _showOptionsDialog.value = false
+    }
+
+    fun saveEditedTaskOptions(taskId: String, opts: TaskCustomOptions) {
+        app.queueManager.applyTaskOptions(taskId, opts)
+        _editingTask.value = null
+        _snackbarMsg.value = tr("تم تحديث خيارات المهمة ✓", "Task options updated ✓")
     }
 
     fun startDownloadFromInput(overrideUrl: String? = null, overrideQuality: String? = null) {
@@ -150,7 +199,7 @@ class BarqViewModel(application: Application) : AndroidViewModel(application) {
                     _snackbarMsg.value = tr("بدأ تحميل: ${probe.title}", "Downloading: ${probe.title}")
                 }
             }.onFailure { err ->
-                _snackbarMsg.value = tr("تعذر فحص الرابط: ${err.message}", "Failed to inspect URL: ${err.message}")
+                _snackbarMsg.value = WebCookieExporter.formatYtDlpError(err.message, isAr())
             }
         }
     }
@@ -168,13 +217,41 @@ class BarqViewModel(application: Application) : AndroidViewModel(application) {
     fun submitQualityChoice(opt: QualityOptionItem?) = app.queueManager.submitQualitySelection(opt)
     fun toggleTaskPause(id: String) = app.queueManager.togglePause(id)
     fun cancelOrRemoveTask(id: String) = app.queueManager.cancelOrRemoveTask(id)
+    fun toggleGroupPause(groupId: String) = app.queueManager.toggleGroupPause(groupId)
+    fun cancelOrRemoveGroup(groupId: String) = app.queueManager.cancelOrRemoveGroup(groupId)
     fun pauseAll() = app.queueManager.pauseAll()
     fun resumeAll() = app.queueManager.resumeAll()
     fun clearCompleted() = app.queueManager.clearCompleted()
     fun retryEngineInit() = app.queueManager.initializeEngine()
 
-    fun removeLibraryItem(id: String) {
-        viewModelScope.launch { app.libraryStore.remove(id) }
+    fun removeLibraryItem(id: String, deleteMediaFile: Boolean = false) {
+        viewModelScope.launch {
+            app.libraryStore.remove(id, deleteMediaFile)
+            if (_selectedLibraryRecord.value?.id == id) _selectedLibraryRecord.value = null
+            _snackbarMsg.value = if (deleteMediaFile) {
+                tr("تم حذف الملف والسجل نهائياً", "File and record deleted")
+            } else {
+                tr("تمت الإزالة من سجل المكتبة", "Removed from library history")
+            }
+        }
+    }
+
+    fun refreshArchiveCount() {
+        _archiveCount.value = MediaStorageHelper.getArchiveCount(app)
+    }
+
+    fun openArchiveDialog() {
+        _archiveLines.value = MediaStorageHelper.readArchiveLines(app)
+        _archiveCount.value = MediaStorageHelper.getArchiveCount(app)
+        _showArchiveDialog.value = true
+    }
+
+    fun clearArchive() {
+        MediaStorageHelper.clearArchive(app)
+        _archiveLines.value = emptyList()
+        _archiveCount.value = 0
+        _showArchiveDialog.value = false
+        _snackbarMsg.value = tr("تم مسح سجل الأرشيف بنجاح ✓", "Archive cleared ✓")
     }
 
     fun importCookies(uri: Uri) {
@@ -201,7 +278,7 @@ class BarqViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun clearCookies() {
-        com.amrnasser.barq.data.WebCookieExporter.clearAllCookies(app)
+        WebCookieExporter.clearAllCookies(app)
         updateConfig { it.copy(cookiesFilePath = "") }
         _snackbarMsg.value = tr("تم مسح الكوكيز بنجاح", "Cookies cleared")
     }
@@ -223,6 +300,52 @@ class BarqViewModel(application: Application) : AndroidViewModel(application) {
             _isUpdatingEngine.value = false
             res.onSuccess { _snackbarMsg.value = it }
                 .onFailure { _snackbarMsg.value = tr("فشل التحديث: ${it.message}", "Update failed: ${it.message}") }
+        }
+    }
+
+    fun checkForAppUpdate(silent: Boolean) {
+        if (_isCheckingUpdate.value) return
+        viewModelScope.launch {
+            _isCheckingUpdate.value = true
+            val res = AppUpdateService.checkForUpdate(config.value)
+            _isCheckingUpdate.value = false
+            res.onSuccess { info ->
+                if (info != null) {
+                    _availableUpdate.value = info
+                } else if (!silent) {
+                    val cur = AppUpdateService.currentVersionName()
+                    _snackbarMsg.value = tr("أنت على أحدث إصدار (v$cur) ✓", "You are on the latest version (v$cur) ✓")
+                }
+            }.onFailure { err ->
+                if (!silent) {
+                    val msg = err.message.orEmpty()
+                    _snackbarMsg.value = if (msg.contains("404")) {
+                        tr("لا توجد إصدارات منشورة بعد (الحالي: v${AppUpdateService.currentVersionName()})", "No GitHub releases published yet (v${AppUpdateService.currentVersionName()})")
+                    } else {
+                        tr("تعذر فحص التحديثات: $msg", "Update check failed: $msg")
+                    }
+                }
+            }
+        }
+    }
+
+    fun downloadAndInstallUpdate() {
+        val info = _availableUpdate.value ?: return
+        if (_updateDownloadProgress.value != null) return
+        viewModelScope.launch {
+            _updateDownloadProgress.value = 0
+            val res = AppUpdateService.downloadAndVerifyApk(app, info, config.value) { pct ->
+                _updateDownloadProgress.value = pct
+            }
+            _updateDownloadProgress.value = null
+            res.onSuccess { apkFile ->
+                _availableUpdate.value = null
+                AppUpdateService.launchApkInstaller(app, apkFile).onFailure {
+                    _snackbarMsg.value = tr("تعذر فتح مثبّت التحديث: ${it.message}", "Failed to open installer: ${it.message}")
+                }
+            }.onFailure { err ->
+                _snackbarMsg.value = tr("فشل تحميل التحديث: ${err.message}", "Update download failed: ${err.message}")
+            }
         }
     }
 }

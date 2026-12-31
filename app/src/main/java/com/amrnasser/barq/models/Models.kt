@@ -33,7 +33,8 @@ data class AppConfig(
     val proxyUrl: String = "",
     val cookiesFilePath: String = "",
     val playlistMode: Boolean = false,
-    val ytdlpChannel: String = "stable"
+    val ytdlpChannel: String = "stable",
+    val autoCheckAppUpdate: Boolean = true
 )
 
 enum class DownloadStatus {
@@ -160,14 +161,27 @@ data class ProbeResult(
 @Serializable
 data class LibraryRecord(
     val id: String = UUID.randomUUID().toString().replace("-", "").take(12),
+    val videoId: String = "",
     val filePath: String,
     val fileName: String,
     val title: String,
     val channel: String = "—",
+    val uploadDate: String = "—",
+    val description: String = "",
     val webpageUrl: String = "",
     val duration: Double? = null,
     val fileSize: Long = 0L,
     val resolution: String = "—",
+    val fps: Double? = null,
+    val vcodec: String = "—",
+    val acodec: String = "—",
+    val hasEmbeddedCover: Boolean = false,
+    val chaptersCount: Int = 0,
+    val subtitlesStreams: Int = 0,
+    val commentsCount: Int = 0,
+    val embeddedTags: Map<String, String> = emptyMap(),
+    val infoJsonPath: String = "",
+    val descriptionPath: String = "",
     val isAudio: Boolean = false,
     val downloadedAt: String = "",
     val thumbPath: String = ""
@@ -194,6 +208,14 @@ object FormatHelper {
         val s = total % 60
         return if (h > 0) ltr(String.format(Locale.US, "%02d:%02d:%02d", h, m, s))
         else ltr(String.format(Locale.US, "%02d:%02d", m, s))
+    }
+
+    fun formatUploadDate(raw: String?): String {
+        val clean = raw.orEmpty().trim()
+        if (clean.length == 8 && clean.all(Char::isDigit)) {
+            return ltr("${clean.substring(0, 4)}-${clean.substring(4, 6)}-${clean.substring(6, 8)}")
+        }
+        return if (clean.isEmpty()) "—" else ltr(clean)
     }
 
     fun estimateSizeBytes(duration: Double?, qualityKey: String, codecPref: String, fpsPref: String): Long? {

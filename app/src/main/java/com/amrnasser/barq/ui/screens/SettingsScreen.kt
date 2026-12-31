@@ -19,11 +19,13 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.Cookie
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.SystemUpdate
+import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -38,6 +40,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -48,7 +51,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.amrnasser.barq.engine.AppUpdateService
 import com.amrnasser.barq.i18n.BarqStrings
+import com.amrnasser.barq.i18n.ltr
 import com.amrnasser.barq.ui.BarqViewModel
 import com.amrnasser.barq.ui.dialogs.QUALITY_ITEMS
 import com.amrnasser.barq.ui.theme.BarqThemes
@@ -87,7 +92,11 @@ fun SettingsScreen(vm: BarqViewModel) {
     val pal = LocalBarqPalette.current
     val cfg by vm.config.collectAsState()
     val isUpdating by vm.isUpdatingEngine.collectAsState()
+    val isCheckingAppUpd by vm.isCheckingUpdate.collectAsState()
+    val archiveCount by vm.archiveCount.collectAsState()
     val isAr = cfg.language != "en"
+
+    LaunchedEffect(Unit) { vm.refreshArchiveCount() }
 
     val cookiesPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) vm.importCookies(uri)
@@ -197,7 +206,7 @@ fun SettingsScreen(vm: BarqViewModel) {
             )
         }
 
-        // 4) الترجمة والبيانات والأرشيف
+        // 4) الترجمة والبيانات
         SectionCard(title = BarqStrings.get(cfg.language, "sec_meta")) {
             SwitchRow(BarqStrings.get(cfg.language, "chk_embed_meta"), cfg.embedMetadata) { v ->
                 vm.updateConfig { it.copy(embedMetadata = v) }
@@ -240,13 +249,37 @@ fun SettingsScreen(vm: BarqViewModel) {
                     modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
                 )
             }
-            HorizontalDivider(color = pal.border)
+        }
+
+        // 5) الأرشيف (Archive)
+        SectionCard(title = BarqStrings.get(cfg.language, "sec_archive")) {
             SwitchRow(BarqStrings.get(cfg.language, "chk_enable_archive"), cfg.useArchive) { v ->
                 vm.updateConfig { it.copy(useArchive = v) }
             }
+            HorizontalDivider(color = pal.border)
+            Row(
+                Modifier.fillMaxWidth().padding(top = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Rounded.Archive, contentDescription = null, tint = pal.accent, modifier = Modifier.size(19.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = if (isAr) "المسجّل في الأرشيف: $archiveCount" else "Recorded entries: $archiveCount",
+                        color = pal.textMuted,
+                        fontSize = 12.5.sp
+                    )
+                }
+                OutlinedButton(onClick = { vm.openArchiveDialog() }) {
+                    Icon(Icons.Rounded.Visibility, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text(BarqStrings.get(cfg.language, "btn_view_archive"), fontSize = 12.sp)
+                }
+            }
         }
 
-        // 5) الشبكة والكوكيز
+        // 6) الشبكة والكوكيز
         SectionCard(title = BarqStrings.get(cfg.language, "sec_network")) {
             SwitchRow(BarqStrings.get(cfg.language, "chk_proxy"), cfg.useProxy) { v ->
                 vm.updateConfig { it.copy(useProxy = v) }
@@ -301,7 +334,7 @@ fun SettingsScreen(vm: BarqViewModel) {
             }
         }
 
-        // 6) إزالة الموسيقى بالـ AI (تمهيد المرحلة 3)
+        // 7) إزالة الموسيقى بالـ AI (تمهيد المرحلة 3)
         SectionCard(title = BarqStrings.get(cfg.language, "sec_ai"), accentSecondary = true) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = pal.secondaryText, modifier = Modifier.size(22.dp))
@@ -309,8 +342,31 @@ fun SettingsScreen(vm: BarqViewModel) {
             }
         }
 
-        // 7) التنظيف وتحديث yt-dlp
+        // 8) التنظيف والتحديثات (برق + yt-dlp + Temp)
         SectionCard(title = BarqStrings.get(cfg.language, "sec_maintenance")) {
+            Text(
+                text = if (isAr) "إصدار برق الحالي: ${ltr("v${AppUpdateService.currentVersionName()}")}"
+                else "Current Barq version: v${AppUpdateService.currentVersionName()}",
+                color = pal.textMuted,
+                fontSize = 12.sp
+            )
+            SwitchRow(BarqStrings.get(cfg.language, "chk_auto_app_update"), cfg.autoCheckAppUpdate) { v ->
+                vm.updateConfig { it.copy(autoCheckAppUpdate = v) }
+            }
+            OutlinedButton(
+                enabled = !isCheckingAppUpd,
+                onClick = { vm.checkForAppUpdate(silent = false) },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                if (isCheckingAppUpd) {
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                } else {
+                    Icon(Icons.Rounded.SystemUpdate, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(BarqStrings.get(cfg.language, "btn_check_app_update"))
+                }
+            }
+            HorizontalDivider(color = pal.border, modifier = Modifier.padding(vertical = 6.dp))
             DropdownSettingRow(
                 label = if (isAr) "فرع تحديث yt-dlp" else "yt-dlp Update Channel",
                 selectedKey = cfg.ytdlpChannel,
