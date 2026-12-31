@@ -1,0 +1,62 @@
+name: Build Barq Android APK
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Set up Gradle 8.9
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Build APKs (arm64-v8a + universal)
+        run: gradle assembleRelease --stacktrace
+
+      - name: Prepare Artifacts & SHA256SUMS
+        run: |
+          mkdir -p dist
+          for apk in app/build/outputs/apk/release/*.apk; do
+            base=$(basename "$apk")
+            if [[ "$base" == *"arm64-v8a"* ]]; then
+              cp "$apk" "dist/BarqDownloader-android-arm64-v8a.apk"
+            elif [[ "$base" == *"universal"* ]]; then
+              cp "$apk" "dist/BarqDownloader-android-universal.apk"
+            else
+              cp "$apk" "dist/$base"
+            fi
+          done
+          (cd dist && sha256sum *.apk > SHA256SUMS.txt)
+          ls -lh dist/
+
+      - name: Upload APK Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: BarqDownloader-Android-APKs
+          path: dist/*
+          retention-days: 30
+
+      - name: Publish GitHub Release on Tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true
