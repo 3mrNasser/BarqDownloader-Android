@@ -337,7 +337,7 @@ private fun ShareOverlaySheet(
                     probeError = if (isAr) "لم يتم العثور على جودات إضافية" else "No additional formats found"
                 }
             }.onFailure { err ->
-                probeError = err.message?.take(90) ?: (if (isAr) "تعذر فحص الجودات" else "Failed to fetch qualities")
+                probeError = com.amrnasser.barq.data.WebCookieExporter.formatYtDlpError(err.message, isAr)
             }
         }
     }
@@ -532,7 +532,7 @@ private fun ShareOverlaySheet(
                             text = probeError!!,
                             color = pal.warnText,
                             fontSize = 11.5.sp,
-                            maxLines = 2,
+                            maxLines = 4,
                             overflow = TextOverflow.Ellipsis
                         )
                     }

@@ -462,7 +462,7 @@ class DownloadQueueManager(
             if (rj.pauseRequested.get() || rj.cancelRequested.get()) {
                 applyStopState(taskId, rj)
             } else {
-                val msg = (e.message ?: "Download failed").replace(Regex("\u001B\\[[0-9;]*m"), "").trim()
+                val msg = com.amrnasser.barq.data.WebCookieExporter.formatYtDlpError(e.message, isAr())
                 updateTask(taskId) {
                     it.copy(
                         status = DownloadStatus.FAILED,
@@ -470,7 +470,7 @@ class DownloadQueueManager(
                         stageText = tr("فشل", "Failed"),
                         isIndeterminate = false,
                         errorMessage = msg,
-                        detailText = if (msg.length > 140) msg.take(140) + "..." else msg
+                        detailText = if (msg.length > 220) msg.take(220) + "..." else msg
                     )
                 }
             }

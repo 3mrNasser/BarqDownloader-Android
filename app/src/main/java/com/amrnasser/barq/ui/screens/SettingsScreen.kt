@@ -288,6 +288,17 @@ fun SettingsScreen(vm: BarqViewModel) {
                     Text(if (isAr) "استيراد" else "Import")
                 }
             }
+            Spacer(Modifier.height(8.dp))
+            Button(
+                onClick = { vm.setShowCookieWebDialog(true) },
+                colors = ButtonDefaults.buttonColors(containerColor = pal.accent, contentColor = pal.accentOn),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = if (isAr) "تسجيل الدخول وحفظ الكوكيز (متصفح مدمج)" else "Login & Save Cookies (Built-in Browser)",
+                    fontWeight = FontWeight.Bold
+                )
+            }
         }
 
         // 6) إزالة الموسيقى بالـ AI (تمهيد المرحلة 3)

@@ -48,6 +48,9 @@ class BarqViewModel(application: Application) : AndroidViewModel(application) {
     private val _showThemeDialog = MutableStateFlow(false)
     val showThemeDialog: StateFlow<Boolean> = _showThemeDialog.asStateFlow()
 
+    private val _showCookieWebDialog = MutableStateFlow(false)
+    val showCookieWebDialog: StateFlow<Boolean> = _showCookieWebDialog.asStateFlow()
+
     private val _isUpdatingEngine = MutableStateFlow(false)
     val isUpdatingEngine: StateFlow<Boolean> = _isUpdatingEngine.asStateFlow()
 
@@ -68,6 +71,7 @@ class BarqViewModel(application: Application) : AndroidViewModel(application) {
     fun setLibraryFilter(value: String) { _libraryFilter.value = value }
     fun setShowOptionsDialog(show: Boolean) { _showOptionsDialog.value = show }
     fun setShowThemeDialog(show: Boolean) { _showThemeDialog.value = show }
+    fun setShowCookieWebDialog(show: Boolean) { _showCookieWebDialog.value = show }
     fun consumeSnackbar() { _snackbarMsg.value = null }
     fun dismissPlaylistDialog() { _playlistProbe.value = null }
     fun dismissShareSheet() { _shareSheetUrl.value = null }
@@ -186,9 +190,20 @@ class BarqViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun onWebCookiesSaved(path: String, count: Int) {
+        _showCookieWebDialog.value = false
+        updateConfig { it.copy(cookiesFilePath = path) }
+        _snackbarMsg.value = tr("تم حفظ $count كوكيز بنجاح ✓ — جرّب التحميل الآن", "Saved $count cookies ✓ — ready to download")
+    }
+
+    fun showCookieError(msg: String) {
+        _snackbarMsg.value = msg
+    }
+
     fun clearCookies() {
+        com.amrnasser.barq.data.WebCookieExporter.clearAllCookies(app)
         updateConfig { it.copy(cookiesFilePath = "") }
-        _snackbarMsg.value = tr("تم مسح ملف الكوكيز", "Cookies cleared")
+        _snackbarMsg.value = tr("تم مسح الكوكيز بنجاح", "Cookies cleared")
     }
 
     fun cleanTempFiles() {

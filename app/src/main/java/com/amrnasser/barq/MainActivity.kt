@@ -143,6 +143,7 @@ private fun BarqRootScreen(vm: BarqViewModel) {
     val shareUrl by vm.shareSheetUrl.collectAsState()
     val showOptions by vm.showOptionsDialog.collectAsState()
     val showThemes by vm.showThemeDialog.collectAsState()
+    val showCookieWeb by vm.showCookieWebDialog.collectAsState()
     val pendingOpts by vm.pendingOptions.collectAsState()
 
     var selectedTab by remember { mutableIntStateOf(0) }
@@ -267,6 +268,15 @@ private fun BarqRootScreen(vm: BarqViewModel) {
                 vm.setShowThemeDialog(false)
             },
             onDismiss = { vm.setShowThemeDialog(false) }
+        )
+    }
+
+    if (showCookieWeb) {
+        com.amrnasser.barq.ui.dialogs.CookieLoginDialog(
+            lang = cfg.language,
+            onSaved = { path, count -> vm.onWebCookiesSaved(path, count) },
+            onError = { msg -> vm.showCookieError(msg) },
+            onDismiss = { vm.setShowCookieWebDialog(false) }
         )
     }
 }
