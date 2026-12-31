@@ -34,7 +34,14 @@ data class AppConfig(
     val cookiesFilePath: String = "",
     val playlistMode: Boolean = false,
     val ytdlpChannel: String = "stable",
-    val autoCheckAppUpdate: Boolean = true
+    val autoCheckAppUpdate: Boolean = true,
+    // إعدادات عزل الموسيقى بالذكاء الاصطناعي (Stage 3)
+    val autoRemoveMusic: Boolean = false,
+    val aiModel: String = "UVR-MDX-NET-Voc_FT.onnx",
+    val aiOverlap: String = "0.25",
+    val aiSaveMode: String = "keep",
+    val aiDevice: String = "cpu",
+    val aiThreads: Int = 0
 )
 
 enum class DownloadStatus {
@@ -48,6 +55,7 @@ data class TaskCustomOptions(
     val segmentsCount: Int? = null,
     val speedLimitKbps: Int? = null,
     val clipSection: String = "",
+    val autoRemoveMusic: Boolean? = null,
     val useArchive: Boolean? = null
 ) {
     val hasAnyOverride: Boolean
@@ -57,6 +65,7 @@ data class TaskCustomOptions(
             segmentsCount != null ||
             speedLimitKbps != null ||
             clipSection.isNotBlank() ||
+            autoRemoveMusic != null ||
             useArchive != null
 }
 
@@ -69,6 +78,7 @@ data class DownloadTaskItem(
     val targetDir: String,
     val customFileName: String = "",
     val clipSection: String = "",
+    val autoRemoveMusicOverride: Boolean? = null,
     val qualityKey: String = "720",
     val codecPref: String = "vp9",
     val fpsPref: String = "prefer60",
@@ -98,7 +108,8 @@ data class DownloadTaskItem(
     val errorMessage: String = "",
     val finalFilePath: String = "",
     val finalFileSizeBytes: Long = 0L,
-    val wasArchived: Boolean = false
+    val wasArchived: Boolean = false,
+    val wasAiProcessed: Boolean = false
 ) {
     val effectiveName: String get() = customFileName.ifBlank { title }
     val displayTitle: String get() = if (index != null) "${ltr("#%02d".format(Locale.US, index))}  $effectiveName" else effectiveName

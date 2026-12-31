@@ -47,7 +47,8 @@ enum class EngineStatus { INITIALIZING, READY, ERROR }
 class DownloadQueueManager(
     private val context: Context,
     private val configStore: ConfigStore,
-    private val libraryStore: LibraryStore
+    private val libraryStore: LibraryStore,
+    private val aiQueueManager: AiQueueManager
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val scheduleMutex = Mutex()
@@ -60,6 +61,7 @@ class DownloadQueueManager(
     }
 
     private val runningJobs = ConcurrentHashMap<String, RunningJob>()
+    private val activeDownloadSlotIds = ConcurrentHashMap.newKeySet<String>()
 
     private val _engineStatus = MutableStateFlow(EngineStatus.INITIALIZING)
     val engineStatus: StateFlow<EngineStatus> = _engineStatus.asStateFlow()
@@ -188,6 +190,7 @@ class DownloadQueueManager(
             targetDir = targetDir,
             customFileName = customOptions?.customFileName.orEmpty(),
             clipSection = customOptions?.clipSection.orEmpty(),
+            autoRemoveMusicOverride = customOptions?.autoRemoveMusic,
             qualityKey = quality,
             codecPref = cfg.codec,
             fpsPref = cfg.fpsPref,
@@ -211,10 +214,11 @@ class DownloadQueueManager(
             stageText = tr("في الانتظار", "Queued"),
             detailText = tr("في الدور...", "Waiting in queue...")
         )
-        return task.copy(metaInfoText = buildMetaInfo(task))
+        return task.copy(metaInfoText = buildMetaInfo(task, cfg))
     }
 
     fun applyTaskOptions(taskId: String, opts: TaskCustomOptions) {
+        val cfg = configStore.current()
         updateTask(taskId) { cur ->
             if (cur.status == DownloadStatus.DOWNLOADING || cur.status == DownloadStatus.COMPLETED) return@updateTask cur
             val next = cur.copy(
@@ -224,9 +228,10 @@ class DownloadQueueManager(
                 segmentsCount = opts.segmentsCount?.coerceIn(1, 16) ?: cur.segmentsCount,
                 speedLimitKbps = opts.speedLimitKbps?.coerceAtLeast(0) ?: cur.speedLimitKbps,
                 clipSection = opts.clipSection.trim(),
+                autoRemoveMusicOverride = opts.autoRemoveMusic,
                 useArchive = opts.useArchive ?: cur.useArchive
             )
-            next.copy(metaInfoText = buildMetaInfo(next))
+            next.copy(metaInfoText = buildMetaInfo(next, cfg))
         }
     }
 
@@ -241,7 +246,7 @@ class DownloadQueueManager(
         scope.launch {
             scheduleMutex.withLock {
                 val limit = configStore.current().maxConcurrentDownloads.coerceIn(1, 10)
-                val available = limit - runningJobs.size
+                val available = limit - activeDownloadSlotIds.size
                 if (available <= 0) return@withLock
 
                 val queued = _tasks.value
@@ -251,6 +256,7 @@ class DownloadQueueManager(
                 for (t in queued) {
                     val rj = RunningJob()
                     runningJobs[t.id] = rj
+                    activeDownloadSlotIds.add(t.id)
                     ensureServiceRunning()
                     rj.job = scope.launch { runTask(t.id, rj) }
                 }
@@ -259,6 +265,12 @@ class DownloadQueueManager(
     }
 
     private suspend fun runTask(taskId: String, rj: RunningJob) {
+        fun releaseDownloadSlot() {
+            if (activeDownloadSlotIds.remove(taskId)) {
+                schedulePending()
+            }
+        }
+
         try {
             var task = getTask(taskId) ?: return
             val cfg = configStore.current()
@@ -355,7 +367,7 @@ class DownloadQueueManager(
                                     customFormatSpec = chosen.formatSpec
                                 )
                                 next.copy(
-                                    metaInfoText = buildMetaInfo(next),
+                                    metaInfoText = buildMetaInfo(next, cfg),
                                     detailText = if (fbReason.isNotBlank())
                                         tr("تبديل تلقائي إلى ${chosen.label}", "Auto-switched to ${chosen.label}")
                                     else cur.detailText
@@ -439,24 +451,141 @@ class DownloadQueueManager(
             val latestTask = getTask(taskId) ?: return
             var finalExportedPath = detectedFile
             var finalSize = 0L
+            var wasAiDone = false
 
             if (!skippedArchive && detectedFile.isNotBlank() && File(detectedFile).exists()) {
                 val stagedFile = File(detectedFile)
-                finalSize = stagedFile.length()
+                val isAudio = latestTask.qualityKey == "mp3"
                 SidecarOrganizer.organize(stagedFile.absolutePath)
 
-                val record = MediaStorageHelper.exportAndBuildRecord(
-                    context = context,
-                    stagedFile = stagedFile,
-                    thumbsDir = libraryStore.thumbsDir,
-                    sidecarsRoot = libraryStore.sidecarsRoot,
-                    subFolder = latestTask.playlistTitle,
-                    fallbackTitle = latestTask.effectiveName,
-                    webpageUrl = latestTask.url,
-                    isAudioHint = latestTask.qualityKey == "mp3"
-                )
-                finalExportedPath = record.filePath
-                libraryStore.addOrReplace(record)
+                val shouldRemoveMusic = latestTask.autoRemoveMusicOverride ?: cfg.autoRemoveMusic
+                if (shouldRemoveMusic) {
+                    // تحرير خانة التحميل فوراً ليبدأ الفيديو التالي بالتوازي
+                    releaseDownloadSlot()
+
+                    val replaceOrig = cfg.aiSaveMode == "replace"
+                    val aiInputPath: String
+                    if (!replaceOrig) {
+                        val origRec = MediaStorageHelper.exportAndBuildRecord(
+                            context = context,
+                            stagedFile = stagedFile,
+                            thumbsDir = libraryStore.thumbsDir,
+                            sidecarsRoot = libraryStore.sidecarsRoot,
+                            subFolder = latestTask.playlistTitle,
+                            fallbackTitle = latestTask.effectiveName,
+                            webpageUrl = latestTask.url,
+                            isAudioHint = isAudio
+                        )
+                        libraryStore.addOrReplace(origRec)
+                        aiInputPath = origRec.filePath
+                    } else {
+                        aiInputPath = stagedFile.absolutePath
+                    }
+
+                    updateTask(taskId) {
+                        it.copy(
+                            stageKey = "nomusic",
+                            stageText = tr("5. إزالة الموسيقى (في الدور)", "5. Remove Music (Queued)"),
+                            isIndeterminate = true,
+                            detailText = tr("في انتظار دور عزل الموسيقى...", "Waiting in AI queue...")
+                        )
+                    }
+
+                    val outcome = try {
+                        aiQueueManager.withAiLock {
+                            AiVocalSeparator.isolateToStagedFile(
+                                context = context,
+                                inputPathOrUri = aiInputPath,
+                                originalFileName = stagedFile.name,
+                                config = cfg
+                            ) { pct, msg ->
+                                updateTask(taskId) { cur ->
+                                    cur.copy(
+                                        stageKey = "nomusic",
+                                        stageText = tr("5. إزالة الموسيقى (${ltr("$pct%")})", "5. Remove Music ($pct%)"),
+                                        isIndeterminate = false,
+                                        progress = pct.coerceIn(0, 99),
+                                        detailText = msg
+                                    )
+                                }
+                            }
+                        }
+                    } catch (ce: CancellationException) {
+                        if (replaceOrig && stagedFile.exists()) {
+                            val origRec = MediaStorageHelper.exportAndBuildRecord(
+                                context = context,
+                                stagedFile = stagedFile,
+                                thumbsDir = libraryStore.thumbsDir,
+                                sidecarsRoot = libraryStore.sidecarsRoot,
+                                subFolder = latestTask.playlistTitle,
+                                fallbackTitle = latestTask.effectiveName,
+                                webpageUrl = latestTask.url,
+                                isAudioHint = isAudio
+                            )
+                            libraryStore.addOrReplace(origRec)
+                        }
+                        throw ce
+                    }
+
+                    if (outcome.ok && outcome.outputFile != null && outcome.outputFile.exists()) {
+                        finalSize = outcome.outputFile.length()
+                        val suffix = tr(" [بدون موسيقى]", " [No Music]")
+                        val cleanRec = MediaStorageHelper.exportAndBuildRecord(
+                            context = context,
+                            stagedFile = outcome.outputFile,
+                            thumbsDir = libraryStore.thumbsDir,
+                            sidecarsRoot = libraryStore.sidecarsRoot,
+                            subFolder = latestTask.playlistTitle,
+                            fallbackTitle = "${latestTask.effectiveName}$suffix",
+                            webpageUrl = latestTask.url,
+                            isAudioHint = isAudio
+                        )
+                        libraryStore.addOrReplace(cleanRec)
+                        finalExportedPath = cleanRec.filePath
+                        wasAiDone = true
+                        if (replaceOrig && stagedFile.exists()) runCatching { stagedFile.delete() }
+                        if (outcome.outputFile.exists()) runCatching { outcome.outputFile.delete() }
+                    } else {
+                        if (replaceOrig && stagedFile.exists()) {
+                            val origRec = MediaStorageHelper.exportAndBuildRecord(
+                                context = context,
+                                stagedFile = stagedFile,
+                                thumbsDir = libraryStore.thumbsDir,
+                                sidecarsRoot = libraryStore.sidecarsRoot,
+                                subFolder = latestTask.playlistTitle,
+                                fallbackTitle = latestTask.effectiveName,
+                                webpageUrl = latestTask.url,
+                                isAudioHint = isAudio
+                            )
+                            libraryStore.addOrReplace(origRec)
+                        }
+                        updateTask(taskId) {
+                            it.copy(
+                                status = DownloadStatus.FAILED,
+                                stageKey = "failed",
+                                stageText = tr("فشل العزل", "AI Failed"),
+                                isIndeterminate = false,
+                                errorMessage = outcome.error,
+                                detailText = outcome.error.take(200)
+                            )
+                        }
+                        return
+                    }
+                } else {
+                    finalSize = stagedFile.length()
+                    val record = MediaStorageHelper.exportAndBuildRecord(
+                        context = context,
+                        stagedFile = stagedFile,
+                        thumbsDir = libraryStore.thumbsDir,
+                        sidecarsRoot = libraryStore.sidecarsRoot,
+                        subFolder = latestTask.playlistTitle,
+                        fallbackTitle = latestTask.effectiveName,
+                        webpageUrl = latestTask.url,
+                        isAudioHint = isAudio
+                    )
+                    finalExportedPath = record.filePath
+                    libraryStore.addOrReplace(record)
+                }
             }
 
             updateTask(taskId) { cur ->
@@ -464,7 +593,8 @@ class DownloadQueueManager(
                     tr("تم تخطيه لوجوده في الأرشيف مسبقاً", "Skipped (already in archive)")
                 } else {
                     val sz = if (finalSize > 0) " • ${FormatHelper.formatBytes(finalSize.toDouble())}" else ""
-                    tr("تم الحفظ في Downloads/Barq$sz", "Saved to Downloads/Barq$sz")
+                    val aiTag = if (wasAiDone) tr(" • بدون موسيقى ✨", " • No Music ✨") else ""
+                    tr("تم الحفظ في Downloads/Barq$sz$aiTag", "Saved to Downloads/Barq$sz$aiTag")
                 }
                 cur.copy(
                     status = DownloadStatus.COMPLETED,
@@ -475,6 +605,7 @@ class DownloadQueueManager(
                     finalFilePath = finalExportedPath,
                     finalFileSizeBytes = finalSize,
                     wasArchived = skippedArchive,
+                    wasAiProcessed = wasAiDone,
                     detailText = doneDetail
                 )
             }
@@ -498,7 +629,7 @@ class DownloadQueueManager(
             }
         } finally {
             runningJobs.remove(taskId)
-            schedulePending()
+            releaseDownloadSlot()
         }
     }
 
@@ -645,7 +776,7 @@ class DownloadQueueManager(
         _tasks.update { list -> list.map { if (it.id == id) transform(it) else it } }
     }
 
-    private fun buildMetaInfo(task: DownloadTaskItem): String {
+    private fun buildMetaInfo(task: DownloadTaskItem, cfg: AppConfig): String {
         val parts = mutableListOf<String>()
         val qLabel = when (task.qualityKey) {
             "mp3" -> "MP3"
@@ -655,6 +786,7 @@ class DownloadQueueManager(
         }
         parts += qLabel
         if (task.clipSection.isNotBlank()) parts += ltr("✂ ${task.clipSection}")
+        if (task.autoRemoveMusicOverride ?: cfg.autoRemoveMusic) parts += tr("✨ إزالة الموسيقى", "✨ No Music")
         if (task.speedLimitKbps > 0) parts += ltr("⚡ ${task.speedLimitKbps} KB/s")
         if (task.customFileName.isNotBlank()) parts += "✎ ${task.customFileName}"
         return parts.joinToString("  •  ")

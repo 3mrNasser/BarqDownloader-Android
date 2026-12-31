@@ -1,2 +1,3 @@
 -keep class com.yausername.** { *; }
 -keep class com.amrnasser.barq.models.** { *; }
+-keep class ai.onnxruntime.** { *; }

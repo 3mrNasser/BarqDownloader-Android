@@ -22,6 +22,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Delete
@@ -29,6 +30,7 @@ import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -60,9 +62,12 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import com.amrnasser.barq.data.MediaStorageHelper
+import com.amrnasser.barq.engine.AiQueueUiState
+import com.amrnasser.barq.engine.AiVocalSeparator
 import com.amrnasser.barq.engine.AppUpdateInfo
 import com.amrnasser.barq.i18n.BarqStrings
 import com.amrnasser.barq.i18n.ltr
+import com.amrnasser.barq.models.AppConfig
 import com.amrnasser.barq.models.FormatHelper
 import com.amrnasser.barq.models.LibraryRecord
 import com.amrnasser.barq.ui.theme.LocalBarqPalette
@@ -72,9 +77,12 @@ import kotlin.math.roundToInt
 @Composable
 fun LibraryDetailDialog(
     record: LibraryRecord,
+    config: AppConfig,
+    aiState: AiQueueUiState,
     exists: Boolean,
-    lang: String,
     onPlay: () -> Unit,
+    onRemoveMusic: () -> Unit,
+    onCancelAi: () -> Unit,
     onShare: () -> Unit,
     onCopyUrl: () -> Unit,
     onDeleteEntry: () -> Unit,
@@ -82,12 +90,17 @@ fun LibraryDetailDialog(
     onDismiss: () -> Unit
 ) {
     val pal = LocalBarqPalette.current
+    val lang = config.language
     val isAr = lang != "en"
     var tabIndex by remember { mutableIntStateOf(0) }
     var confirmDiskDelete by remember { mutableStateOf(false) }
 
     val fullDescription = remember(record.id) { MediaStorageHelper.readFullDescription(record) }
     val comments = remember(record.id) { MediaStorageHelper.readFormattedComments(record) }
+    val itemEst = remember(record.id, config) { AiVocalSeparator.estimateIsolationInfo(config, record.duration).second }
+
+    val isThisActive = aiState.activeRecordId == record.id
+    val isThisQueued = record.id in aiState.queuedIds
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -98,7 +111,6 @@ fun LibraryDetailDialog(
             modifier = Modifier.fillMaxSize()
         ) {
             Column(Modifier.fillMaxSize().statusBarsPadding()) {
-                // Top Bar
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -128,13 +140,12 @@ fun LibraryDetailDialog(
                         .fillMaxWidth()
                         .weight(1f)
                         .padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                    verticalArrangement = Arrangement.spacedBy(9.dp)
                 ) {
-                    // الغلاف
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(170.dp)
+                            .height(155.dp)
                             .clip(RoundedCornerShape(12.dp))
                             .background(pal.thumbBg),
                         contentAlignment = Alignment.Center
@@ -156,13 +167,12 @@ fun LibraryDetailDialog(
                         }
                     }
 
-                    // العنوان والبيانات الفنية
                     Text(
                         text = record.title,
                         color = pal.text,
                         fontWeight = FontWeight.Bold,
-                        fontSize = 15.sp,
-                        maxLines = 3,
+                        fontSize = 14.5.sp,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
 
@@ -191,7 +201,9 @@ fun LibraryDetailDialog(
 
                             Text(line1, color = pal.text, fontSize = 12.sp)
                             Text(line2, color = pal.accentText, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
-                            if (!exists) {
+                            if (exists) {
+                                Text(itemEst, color = pal.secondaryText, fontSize = 11.sp)
+                            } else {
                                 Text(
                                     text = if (isAr) "⚠ الملف غير موجود على الجهاز حالياً" else "⚠ Media file not found on device",
                                     color = pal.warnText,
@@ -201,30 +213,76 @@ fun LibraryDetailDialog(
                         }
                     }
 
-                    // أزرار التشغيل والمشاركة والحذف
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    // صندوق حالة عزل الموسيقى لهذا الملف
+                    if (isThisActive || isThisQueued) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = pal.secondarySoft,
+                            border = BorderStroke(1.dp, pal.secondaryLight),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        text = if (isThisActive) aiState.statusText else (if (isAr) "في طابور عزل الموسيقى..." else "Queued for AI isolation..."),
+                                        color = pal.secondaryText,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 12.sp,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    if (isThisActive) {
+                                        TextButton(onClick = onCancelAi, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                                            Icon(Icons.Rounded.Stop, contentDescription = null, tint = pal.dangerText, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(3.dp))
+                                            Text(BarqStrings.get(lang, "btn_cancel_ai"), color = pal.dangerText, fontSize = 12.sp)
+                                        }
+                                    }
+                                }
+                                if (isThisActive) {
+                                    LinearProgressIndicator(
+                                        progress = { (aiState.progress / 100f).coerceIn(0f, 1f) },
+                                        color = pal.secondary,
+                                        trackColor = pal.progBg,
+                                        modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(4.dp))
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // أزرار التشغيل وعزل الموسيقى والمشاركة
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
                         Button(
                             enabled = exists,
                             onClick = onPlay,
                             colors = ButtonDefaults.buttonColors(containerColor = pal.accent, contentColor = pal.accentOn),
-                            modifier = Modifier.weight(1.2f)
+                            contentPadding = PaddingValues(horizontal = 10.dp),
+                            modifier = Modifier.weight(1f)
                         ) {
                             Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(3.dp))
+                            Text(BarqStrings.get(lang, "btn_play"), fontWeight = FontWeight.Bold, fontSize = 12.5.sp, maxLines = 1)
+                        }
+                        Button(
+                            enabled = exists && !isThisActive && !isThisQueued,
+                            onClick = onRemoveMusic,
+                            colors = ButtonDefaults.buttonColors(containerColor = pal.secondary, contentColor = pal.secondaryOn),
+                            contentPadding = PaddingValues(horizontal = 10.dp),
+                            modifier = Modifier.weight(1.35f)
+                        ) {
+                            Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(17.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text(BarqStrings.get(lang, "btn_play"), fontWeight = FontWeight.Bold)
+                            Text(BarqStrings.get(lang, "btn_remove_music"), fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1)
                         }
                         OutlinedButton(
                             enabled = exists,
                             onClick = onShare,
-                            modifier = Modifier.weight(1f)
+                            contentPadding = PaddingValues(horizontal = 10.dp)
                         ) {
                             Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(17.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text(BarqStrings.get(lang, "btn_share"))
                         }
                     }
 
-                    // تبويبات التفاصيل (الوصف / بيانات الملف / التعليقات)
                     val commentsTitle = if (record.commentsCount > 0) {
                         "${BarqStrings.get(lang, "det_tab_comments")} (${record.commentsCount})"
                     } else BarqStrings.get(lang, "det_tab_comments")
@@ -315,7 +373,6 @@ fun LibraryDetailDialog(
                         }
                     }
 
-                    // أزرار الإزالة / الحذف
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                         OutlinedButton(
                             onClick = onDeleteEntry,

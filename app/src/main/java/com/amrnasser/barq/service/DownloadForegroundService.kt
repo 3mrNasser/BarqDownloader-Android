@@ -20,6 +20,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 
 class DownloadForegroundService : Service() {
@@ -40,16 +41,23 @@ class DownloadForegroundService : Service() {
         val pm = getSystemService(PowerManager::class.java)
         wakeLock = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Barq::DownloadWakeLock")?.apply {
             setReferenceCounted(false)
-            acquire(60 * 60 * 1000L)
+            acquire(2 * 60 * 60 * 1000L)
         }
         startForegroundSafely(buildNotification("Barq", "جاري التحضير...", 0, true))
 
         scope.launch {
-            BarqApp.instance.queueManager.tasks.collectLatest { list ->
+            combine(
+                BarqApp.instance.queueManager.tasks,
+                BarqApp.instance.aiQueueManager.state,
+                BarqApp.instance.aiQueueManager.benchState
+            ) { list, aiState, benchState ->
+                Triple(list, aiState, benchState)
+            }.collectLatest { (list, aiState, benchState) ->
                 val active = list.filter { it.status == DownloadStatus.DOWNLOADING }
                 val queued = list.filter { it.status == DownloadStatus.QUEUED }
+                val aiBusy = aiState.isRunning || aiState.queuedIds.isNotEmpty() || benchState.isRunning
 
-                if (active.isEmpty() && queued.isEmpty()) {
+                if (active.isEmpty() && queued.isEmpty() && !aiBusy) {
                     releaseWakeLock()
                     ServiceCompat.stopForeground(this@DownloadForegroundService, ServiceCompat.STOP_FOREGROUND_REMOVE)
                     stopSelf()
@@ -61,18 +69,30 @@ class DownloadForegroundService : Service() {
                 lastUpdateMs = now
 
                 val isAr = BarqApp.instance.configStore.current().language != "en"
-                val first = active.firstOrNull() ?: queued.first()
-                val title = if (active.size > 1) {
-                    if (isAr) "برق • جاري تحميل ${active.size} ملفات" else "Barq • Downloading ${active.size} items"
-                } else {
-                    first.effectiveName.take(45)
+                val notif = when {
+                    active.isNotEmpty() || queued.isNotEmpty() -> {
+                        val first = active.firstOrNull() ?: queued.first()
+                        val title = if (active.size > 1) {
+                            if (isAr) "برق • جاري معالجة ${active.size} ملفات" else "Barq • Processing ${active.size} items"
+                        } else {
+                            first.effectiveName.take(45)
+                        }
+                        val text = if (active.isNotEmpty()) {
+                            "${first.stageText} • ${first.detailText}"
+                        } else {
+                            if (isAr) "في الانتظار (${queued.size})" else "Queued (${queued.size})"
+                        }
+                        buildNotification(title, text, first.progress, first.isIndeterminate)
+                    }
+                    aiState.isRunning -> {
+                        val title = if (isAr) "برق AI • ${aiState.activeTitle.take(36)}" else "Barq AI • ${aiState.activeTitle.take(36)}"
+                        buildNotification(title, aiState.statusText, aiState.progress, aiState.progress <= 0)
+                    }
+                    else -> {
+                        val title = if (isAr) "برق AI • اختبار السرعة" else "Barq AI • Speed Benchmark"
+                        buildNotification(title, benchState.statusText, benchState.progress, benchState.progress <= 0)
+                    }
                 }
-                val text = if (active.isNotEmpty()) {
-                    "${first.stageText} • ${first.detailText}"
-                } else {
-                    if (isAr) "في الانتظار (${queued.size})" else "Queued (${queued.size})"
-                }
-                val notif = buildNotification(title, text, first.progress, first.isIndeterminate)
                 getSystemService(NotificationManager::class.java)?.notify(NOTIF_ID, notif)
             }
         }
@@ -81,6 +101,8 @@ class DownloadForegroundService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_PAUSE_ALL) {
             BarqApp.instance.queueManager.pauseAll()
+            BarqApp.instance.aiQueueManager.cancelCurrent()
+            BarqApp.instance.aiQueueManager.clearQueue()
             releaseWakeLock()
             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
             stopSelf()
@@ -116,7 +138,7 @@ class DownloadForegroundService : Service() {
             .setOnlyAlertOnce(true)
             .setProgress(100, progress.coerceIn(0, 100), indeterminate)
             .setContentIntent(openIntent)
-            .addAction(0, if (isAr) "إيقاف الكل" else "Pause All", pauseIntent)
+            .addAction(0, if (isAr) "إيقاف الكل" else "Stop All", pauseIntent)
             .build()
     }
 

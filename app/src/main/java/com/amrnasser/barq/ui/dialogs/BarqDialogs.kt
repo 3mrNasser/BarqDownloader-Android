@@ -384,8 +384,18 @@ fun DownloadOptionsDialog(
     var quality by remember { mutableStateOf(initial.qualityKey.ifBlank { config.quality }) }
     var segmentsText by remember { mutableStateOf((initial.segmentsCount ?: config.segmentsCount).toString()) }
     var speedText by remember { mutableStateOf((initial.speedLimitKbps ?: config.speedLimitKbps).toString()) }
+    var aiMode by remember {
+        mutableStateOf(
+            when (initial.autoRemoveMusic) {
+                true -> "on"
+                false -> "off"
+                null -> "default"
+            }
+        )
+    }
     var useArchive by remember { mutableStateOf(initial.useArchive ?: config.useArchive) }
     var qMenu by remember { mutableStateOf(false) }
+    var aiMenu by remember { mutableStateOf(false) }
 
     Dialog(onDismissRequest = onDismiss) {
         Surface(
@@ -448,6 +458,28 @@ fun DownloadOptionsDialog(
                     )
                 }
 
+                // تخصيص إزالة الموسيقى (AI) لهذا التحميل
+                Box {
+                    val aiOptions = listOf(
+                        "default" to (if (isAr) {
+                            if (config.autoRemoveMusic) "حسب الإعداد العام (مفعّل)" else "حسب الإعداد العام (معطّل)"
+                        } else {
+                            if (config.autoRemoveMusic) "Follow global (On)" else "Follow global (Off)"
+                        }),
+                        "on" to (if (isAr) "تفعيل إزالة الموسيقى لهذا التحميل ✨" else "Enable AI music removal ✨"),
+                        "off" to (if (isAr) "تعطيل لهذا التحميل" else "Disable for this download")
+                    )
+                    val curAiLbl = aiOptions.firstOrNull { it.first == aiMode }?.second ?: ""
+                    OutlinedButton(onClick = { aiMenu = true }, modifier = Modifier.fillMaxWidth()) {
+                        Text("${BarqStrings.get(config.language, "sec_ai")}: $curAiLbl", color = pal.secondaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    DropdownMenu(expanded = aiMenu, onDismissRequest = { aiMenu = false }) {
+                        aiOptions.forEach { (k, lbl) ->
+                            DropdownMenuItem(text = { Text(lbl) }, onClick = { aiMode = k; aiMenu = false })
+                        }
+                    }
+                }
+
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.clickable { useArchive = !useArchive }) {
                     Checkbox(checked = useArchive, onCheckedChange = { useArchive = it })
                     Text(BarqStrings.get(config.language, "chk_enable_archive"), color = pal.text, fontSize = 13.sp)
@@ -467,6 +499,7 @@ fun DownloadOptionsDialog(
                             onClick = {
                                 val seg = segmentsText.toIntOrNull()?.coerceIn(1, 16)
                                 val spd = speedText.toIntOrNull()?.coerceAtLeast(0)
+                                val aiOpt = when (aiMode) { "on" -> true; "off" -> false; else -> null }
                                 onSave(
                                     TaskCustomOptions(
                                         customFileName = fileName.trim(),
@@ -474,6 +507,7 @@ fun DownloadOptionsDialog(
                                         segmentsCount = if (isEditingExisting || (seg != null && seg != config.segmentsCount)) seg else null,
                                         speedLimitKbps = if (isEditingExisting || (spd != null && spd != config.speedLimitKbps)) spd else null,
                                         clipSection = clip.trim(),
+                                        autoRemoveMusic = aiOpt,
                                         useArchive = if (isEditingExisting || useArchive != config.useArchive) useArchive else null
                                     )
                                 )

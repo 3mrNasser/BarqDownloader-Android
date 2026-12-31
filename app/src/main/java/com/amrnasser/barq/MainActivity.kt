@@ -151,6 +151,7 @@ private fun BarqRootScreen(vm: BarqViewModel) {
     val clipboard = LocalClipboardManager.current
 
     val cfg by vm.config.collectAsState()
+    val aiState by vm.aiState.collectAsState()
     val libCount = vm.libraryRecords.collectAsState().value.size
     val snackbarMsg by vm.snackbarMsg.collectAsState()
     val qualityPrompt by vm.activeQualityPrompt.collectAsState()
@@ -296,6 +297,7 @@ private fun BarqRootScreen(vm: BarqViewModel) {
                 segmentsCount = task.segmentsCount,
                 speedLimitKbps = task.speedLimitKbps,
                 clipSection = task.clipSection,
+                autoRemoveMusic = task.autoRemoveMusicOverride,
                 useArchive = task.useArchive
             ),
             config = cfg,
@@ -331,9 +333,12 @@ private fun BarqRootScreen(vm: BarqViewModel) {
         val exists = remember(rec.filePath) { MediaStorageHelper.recordExists(context, rec.filePath) }
         LibraryDetailDialog(
             record = rec,
+            config = cfg,
+            aiState = aiState,
             exists = exists,
-            lang = cfg.language,
             onPlay = { openMediaFile(context, rec, false) },
+            onRemoveMusic = { vm.enqueueLibraryAi(rec) },
+            onCancelAi = { vm.cancelCurrentAi() },
             onShare = { openMediaFile(context, rec, true) },
             onCopyUrl = {
                 if (rec.webpageUrl.isNotBlank()) {

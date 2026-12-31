@@ -31,6 +31,8 @@ class BarqViewModel(application: Application) : AndroidViewModel(application) {
     val engineError = app.queueManager.engineError
     val activeQualityPrompt = app.queueManager.activePrompt
     val libraryRecords = app.libraryStore.records
+    val aiState = app.aiQueueManager.state
+    val aiBenchState = app.aiQueueManager.benchState
 
     private val _urlInput = MutableStateFlow("")
     val urlInput: StateFlow<String> = _urlInput.asStateFlow()
@@ -94,6 +96,14 @@ class BarqViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         refreshArchiveCount()
+        viewModelScope.launch {
+            aiState.collect { st ->
+                st.lastEventMessage?.let { msg ->
+                    _snackbarMsg.value = msg
+                    app.aiQueueManager.consumeEventMessage()
+                }
+            }
+        }
     }
 
     private fun isAr() = config.value.language != "en"
@@ -223,6 +233,25 @@ class BarqViewModel(application: Application) : AndroidViewModel(application) {
     fun resumeAll() = app.queueManager.resumeAll()
     fun clearCompleted() = app.queueManager.clearCompleted()
     fun retryEngineInit() = app.queueManager.initializeEngine()
+
+    // ==================== AI Vocal Isolation Actions ====================
+    fun enqueueLibraryAi(record: LibraryRecord) {
+        val msg = app.aiQueueManager.enqueueLibraryRecord(record)
+        _snackbarMsg.value = msg
+    }
+
+    fun cancelCurrentAi() = app.aiQueueManager.cancelCurrent()
+    fun clearAiQueue() = app.aiQueueManager.clearQueue()
+    fun downloadAiModel(fileName: String) = app.aiQueueManager.downloadModelNow(fileName)
+    fun deleteAiModel(fileName: String) = app.aiQueueManager.deleteModelNow(fileName)
+
+    fun toggleAiBenchmark(durationSec: Int, useLibrarySource: Boolean) {
+        val srcRecord = if (useLibrarySource) {
+            _selectedLibraryRecord.value?.takeIf { MediaStorageHelper.recordExists(app, it.filePath) }
+                ?: libraryRecords.value.firstOrNull { MediaStorageHelper.recordExists(app, it.filePath) }
+        } else null
+        app.aiQueueManager.toggleBenchmark(durationSec, srcRecord)
+    }
 
     fun removeLibraryItem(id: String, deleteMediaFile: Boolean = false) {
         viewModelScope.launch {

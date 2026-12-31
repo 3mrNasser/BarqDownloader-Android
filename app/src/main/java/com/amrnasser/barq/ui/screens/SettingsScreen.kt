@@ -20,10 +20,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Archive
-import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.Cookie
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.Button
@@ -33,6 +38,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -43,21 +49,27 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.amrnasser.barq.engine.AiVocalSeparator
 import com.amrnasser.barq.engine.AppUpdateService
 import com.amrnasser.barq.i18n.BarqStrings
 import com.amrnasser.barq.i18n.ltr
+import com.amrnasser.barq.models.FormatHelper
 import com.amrnasser.barq.ui.BarqViewModel
 import com.amrnasser.barq.ui.dialogs.QUALITY_ITEMS
 import com.amrnasser.barq.ui.theme.BarqThemes
 import com.amrnasser.barq.ui.theme.LocalBarqPalette
+import java.util.Locale
 
 private val MISSING_POLICIES = listOf(
     Triple("ask", "السؤال كل مرة (افتراضي)", "Ask every time (Default)"),
@@ -87,20 +99,51 @@ private val UPDATE_CHANNELS = listOf(
     Triple("master", "master (أحدث كود)", "master")
 )
 
+private val AI_OVERLAP_ITEMS = listOf(
+    Triple("0.25", "سريع — موصى به (0.25)", "Fast — Recommended (0.25)"),
+    Triple("0.50", "متوازن (0.50)", "Balanced (0.50)"),
+    Triple("0.75", "دقة عالية — أبطأ (0.75)", "High Accuracy — Slower (0.75)")
+)
+
+private val AI_SAVE_MODES = listOf(
+    Triple("keep", "حفظ نسخة (_NoMusic) والإبقاء على الأصلي", "Save copy (_NoMusic) & keep original"),
+    Triple("replace", "استبدال الملف الأصلي", "Replace original file")
+)
+
+private val AI_DEVICES = listOf(
+    Triple("cpu", "المعالج (CPU — الأضمن والأكثر استقراراً)", "CPU (Most Stable)"),
+    Triple("nnapi", "تسريع العتاد (NNAPI — مع تراجع تلقائي لـ CPU)", "Hardware NNAPI (auto CPU fallback)")
+)
+
 @Composable
 fun SettingsScreen(vm: BarqViewModel) {
     val pal = LocalBarqPalette.current
+    val context = LocalContext.current
     val cfg by vm.config.collectAsState()
+    val aiState by vm.aiState.collectAsState()
+    val benchState by vm.aiBenchState.collectAsState()
     val isUpdating by vm.isUpdatingEngine.collectAsState()
     val isCheckingAppUpd by vm.isCheckingUpdate.collectAsState()
     val archiveCount by vm.archiveCount.collectAsState()
     val isAr = cfg.language != "en"
+
+    var benchDur by remember { mutableIntStateOf(30) }
+    var benchSrc by remember { mutableStateOf("library") }
 
     LaunchedEffect(Unit) { vm.refreshArchiveCount() }
 
     val cookiesPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) vm.importCookies(uri)
     }
+
+    val selectedModelSpec = remember(cfg.aiModel) { AiVocalSeparator.specFor(cfg.aiModel) }
+    val modelInstalled = remember(cfg.aiModel, aiState.modelVersionTick) {
+        AiVocalSeparator.isModelDownloaded(context, selectedModelSpec.fileName)
+    }
+    val aiEstText = remember(cfg.aiModel, cfg.aiOverlap, cfg.aiDevice, cfg.aiThreads, cfg.language) {
+        AiVocalSeparator.estimateIsolationInfo(cfg).first
+    }
+    val previewFile = remember(benchState.result) { AiVocalSeparator.getBenchmarkPreviewFile(context) }
 
     Column(
         modifier = Modifier
@@ -206,7 +249,214 @@ fun SettingsScreen(vm: BarqViewModel) {
             )
         }
 
-        // 4) الترجمة والبيانات
+        // 4) إزالة الموسيقى بالذكاء الاصطناعي (AI Vocal Isolation — ONNX Runtime Mobile)
+        SectionCard(title = BarqStrings.get(cfg.language, "sec_ai"), accentSecondary = true) {
+            SwitchRow(BarqStrings.get(cfg.language, "chk_auto_nomusic"), cfg.autoRemoveMusic) { v ->
+                vm.updateConfig { it.copy(autoRemoveMusic = v) }
+            }
+            HorizontalDivider(color = pal.border)
+
+            DropdownSettingRow(
+                label = BarqStrings.get(cfg.language, "lbl_ai_model"),
+                selectedKey = cfg.aiModel,
+                options = AiVocalSeparator.models.map { Triple(it.fileName, it.arTitle, it.enTitle) },
+                isAr = isAr,
+                onSelect = { v -> vm.updateConfig { it.copy(aiModel = v) } }
+            )
+
+            // حالة ملف الموديل وزر التحميل / الحذف
+            Surface(
+                shape = RoundedCornerShape(9.dp),
+                color = pal.cardAlt,
+                border = BorderStroke(1.dp, if (modelInstalled) pal.secondaryLight else pal.border),
+                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
+            ) {
+                Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                            if (modelInstalled) {
+                                Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = pal.accentText, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = if (isAr) "الموديل مثبّت وجاهز (~${selectedModelSpec.approxMb} MB)" else "Model ready (~${selectedModelSpec.approxMb} MB)",
+                                    color = pal.accentText,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            } else {
+                                Text(
+                                    text = if (isAr) "غير محمّل (~${selectedModelSpec.approxMb} MB — يُحمّل مرة واحدة)" else "Not downloaded (~${selectedModelSpec.approxMb} MB)",
+                                    color = pal.warnText,
+                                    fontSize = 12.sp
+                                )
+                            }
+                        }
+
+                        if (modelInstalled) {
+                            TextButton(onClick = { vm.deleteAiModel(selectedModelSpec.fileName) }) {
+                                Icon(Icons.Rounded.Delete, contentDescription = null, tint = pal.dangerText, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(BarqStrings.get(cfg.language, "btn_ai_del_model"), color = pal.dangerText, fontSize = 12.sp)
+                            }
+                        } else {
+                            Button(
+                                enabled = !aiState.isDownloadingModel,
+                                onClick = { vm.downloadAiModel(selectedModelSpec.fileName) },
+                                colors = ButtonDefaults.buttonColors(containerColor = pal.secondary, contentColor = pal.secondaryOn)
+                            ) {
+                                Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(BarqStrings.get(cfg.language, "btn_ai_dl_model"), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+
+                    if (aiState.isDownloadingModel) {
+                        LinearProgressIndicator(
+                            progress = { (aiState.modelDownloadProgress / 100f).coerceIn(0f, 1f) },
+                            color = pal.secondary,
+                            trackColor = pal.progBg,
+                            modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(4.dp))
+                        )
+                        Text(aiState.modelDownloadStatus, color = pal.secondaryText, fontSize = 11.5.sp)
+                    }
+                }
+            }
+
+            HorizontalDivider(color = pal.border)
+            DropdownSettingRow(
+                label = BarqStrings.get(cfg.language, "lbl_ai_overlap"),
+                selectedKey = cfg.aiOverlap,
+                options = AI_OVERLAP_ITEMS,
+                isAr = isAr,
+                onSelect = { v -> vm.updateConfig { it.copy(aiOverlap = v) } }
+            )
+            HorizontalDivider(color = pal.border)
+            DropdownSettingRow(
+                label = BarqStrings.get(cfg.language, "lbl_ai_save_mode"),
+                selectedKey = cfg.aiSaveMode,
+                options = AI_SAVE_MODES,
+                isAr = isAr,
+                onSelect = { v -> vm.updateConfig { it.copy(aiSaveMode = v) } }
+            )
+            HorizontalDivider(color = pal.border)
+            DropdownSettingRow(
+                label = BarqStrings.get(cfg.language, "lbl_ai_device"),
+                selectedKey = cfg.aiDevice,
+                options = AI_DEVICES,
+                isAr = isAr,
+                onSelect = { v -> vm.updateConfig { it.copy(aiDevice = v) } }
+            )
+            HorizontalDivider(color = pal.border)
+            val totalCores = remember { Runtime.getRuntime().availableProcessors().coerceAtLeast(1) }
+            val threadOpts = remember(totalCores) {
+                buildList {
+                    add(Triple("0", "تلقائي ($totalCores أنوية)", "Auto ($totalCores cores)"))
+                    for (n in 1..totalCores) add(Triple(n.toString(), "$n", "$n"))
+                }
+            }
+            DropdownSettingRow(
+                label = BarqStrings.get(cfg.language, "lbl_ai_threads"),
+                selectedKey = cfg.aiThreads.toString(),
+                options = threadOpts,
+                isAr = isAr,
+                onSelect = { v -> vm.updateConfig { it.copy(aiThreads = v.toIntOrNull() ?: 0) } }
+            )
+
+            // تقدير الوقت
+            Text(aiEstText, color = pal.textMuted, fontSize = 11.5.sp, modifier = Modifier.padding(vertical = 4.dp))
+
+            // اختبار قياس السرعة الفعلي (Benchmark)
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = pal.cardAlt,
+                border = BorderStroke(1.dp, pal.border),
+                modifier = Modifier.fillMaxWidth().padding(top = 4.dp)
+            ) {
+                Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Icon(Icons.Rounded.Speed, contentDescription = null, tint = pal.secondaryText, modifier = Modifier.size(18.dp))
+                        Text(BarqStrings.get(cfg.language, "lbl_ai_bench"), color = pal.text, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
+                    }
+                    DropdownSettingRow(
+                        label = if (isAr) "مدة العينة" else "Sample Length",
+                        selectedKey = benchDur.toString(),
+                        options = listOf(
+                            Triple("30", "30 ثانية (الأسرع)", "30 Seconds (Fastest)"),
+                            Triple("60", "60 ثانية (أدق)", "60 Seconds (More Accurate)")
+                        ),
+                        isAr = isAr,
+                        onSelect = { benchDur = it.toIntOrNull() ?: 30 }
+                    )
+                    DropdownSettingRow(
+                        label = if (isAr) "مصدر العينة" else "Sample Source",
+                        selectedKey = benchSrc,
+                        options = listOf(
+                            Triple("library", "آخر ملف في المكتبة (إن وُجد)", "Latest Library Media (if any)"),
+                            Triple("synthetic", "صوت تجريبي مولّد", "Generated Test Audio")
+                        ),
+                        isAr = isAr,
+                        onSelect = { benchSrc = it }
+                    )
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        Button(
+                            onClick = { vm.toggleAiBenchmark(benchDur, benchSrc == "library") },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (benchState.isRunning) pal.dangerBg else pal.secondary,
+                                contentColor = if (benchState.isRunning) pal.dangerText else pal.secondaryOn
+                            ),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                if (benchState.isRunning) Icons.Rounded.Stop else Icons.Rounded.Speed,
+                                contentDescription = null,
+                                modifier = Modifier.size(17.dp)
+                            )
+                            Spacer(Modifier.width(5.dp))
+                            Text(
+                                BarqStrings.get(cfg.language, if (benchState.isRunning) "btn_ai_bench_stop" else "btn_ai_bench_run"),
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 12.5.sp
+                            )
+                        }
+                        if (!benchState.isRunning && previewFile.exists()) {
+                            OutlinedButton(
+                                onClick = { openLocalAudioFile(context, previewFile, "Barq AI Benchmark") }
+                            ) {
+                                Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(17.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(BarqStrings.get(cfg.language, "btn_ai_bench_play"), fontSize = 12.sp)
+                            }
+                        }
+                    }
+
+                    if (benchState.isRunning) {
+                        LinearProgressIndicator(
+                            progress = { (benchState.progress / 100f).coerceIn(0f, 1f) },
+                            color = pal.secondary,
+                            trackColor = pal.progBg,
+                            modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(4.dp))
+                        )
+                        Text(benchState.statusText, color = pal.secondaryText, fontSize = 11.5.sp)
+                    } else if (benchState.error.isNotBlank()) {
+                        Text(benchState.error, color = pal.dangerText, fontSize = 11.5.sp)
+                    } else if (benchState.result != null) {
+                        val r = benchState.result!!
+                        val ratioStr = ltr(String.format(Locale.US, "%.2fx", r.ratio))
+                        val est4m = FormatHelper.formatDuration(r.ratio * 240.0)
+                        val summary = if (isAr) {
+                            "✓ النتيجة (${r.activeProvider}): عزل ${FormatHelper.formatDuration(r.sampleSeconds)} استغرق ${FormatHelper.formatDuration(r.elapsedSeconds)} • السرعة $ratioStr • ملف 4 دقائق ≈ $est4m"
+                        } else {
+                            "✓ Result (${r.activeProvider}): ${FormatHelper.formatDuration(r.sampleSeconds)} took ${FormatHelper.formatDuration(r.elapsedSeconds)} • Ratio $ratioStr • 4m file ≈ $est4m"
+                        }
+                        Text(summary, color = pal.accentText, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+        }
+
+        // 5) الترجمة والبيانات
         SectionCard(title = BarqStrings.get(cfg.language, "sec_meta")) {
             SwitchRow(BarqStrings.get(cfg.language, "chk_embed_meta"), cfg.embedMetadata) { v ->
                 vm.updateConfig { it.copy(embedMetadata = v) }
@@ -251,7 +501,7 @@ fun SettingsScreen(vm: BarqViewModel) {
             }
         }
 
-        // 5) الأرشيف (Archive)
+        // 6) الأرشيف (Archive)
         SectionCard(title = BarqStrings.get(cfg.language, "sec_archive")) {
             SwitchRow(BarqStrings.get(cfg.language, "chk_enable_archive"), cfg.useArchive) { v ->
                 vm.updateConfig { it.copy(useArchive = v) }
@@ -279,7 +529,7 @@ fun SettingsScreen(vm: BarqViewModel) {
             }
         }
 
-        // 6) الشبكة والكوكيز
+        // 7) الشبكة والكوكيز
         SectionCard(title = BarqStrings.get(cfg.language, "sec_network")) {
             SwitchRow(BarqStrings.get(cfg.language, "chk_proxy"), cfg.useProxy) { v ->
                 vm.updateConfig { it.copy(useProxy = v) }
@@ -331,14 +581,6 @@ fun SettingsScreen(vm: BarqViewModel) {
                     text = if (isAr) "تسجيل الدخول وحفظ الكوكيز (متصفح مدمج)" else "Login & Save Cookies (Built-in Browser)",
                     fontWeight = FontWeight.Bold
                 )
-            }
-        }
-
-        // 7) إزالة الموسيقى بالـ AI (تمهيد المرحلة 3)
-        SectionCard(title = BarqStrings.get(cfg.language, "sec_ai"), accentSecondary = true) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = pal.secondaryText, modifier = Modifier.size(22.dp))
-                Text(BarqStrings.get(cfg.language, "ai_stage3_note"), color = pal.textMuted, fontSize = 12.5.sp)
             }
         }
 
