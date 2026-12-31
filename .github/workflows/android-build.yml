@@ -5,6 +5,11 @@ on:
     branches: [ main ]
     tags: [ 'v*' ]
   workflow_dispatch:
+    inputs:
+      build_universal:
+        description: 'Also build universal APK (separate artifact)'
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -28,35 +33,61 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      - name: Build APKs (arm64-v8a + universal)
-        run: gradle assembleRelease --stacktrace
-
-      - name: Prepare Artifacts & SHA256SUMS
+      - name: Build APKs
+        env:
+          BUILD_UNI: ${{ startsWith(github.ref, 'refs/tags/v') || inputs.build_universal == true }}
         run: |
-          mkdir -p dist
+          if [ "$BUILD_UNI" = "true" ]; then
+            gradle assembleRelease -PbuildUniversal=true --stacktrace
+          else
+            gradle assembleRelease --stacktrace
+          fi
+
+      - name: Prepare Separated Artifacts & SHA256SUMS
+        id: prep
+        run: |
+          mkdir -p dist/arm64 dist/universal dist/release
+          HAS_UNI=false
+          shopt -s nullglob
           for apk in app/build/outputs/apk/release/*.apk; do
             base=$(basename "$apk")
             if [[ "$base" == *"arm64-v8a"* ]]; then
-              cp "$apk" "dist/BarqDownloader-android-arm64-v8a.apk"
+              cp "$apk" "dist/arm64/BarqDownloader-android-arm64-v8a.apk"
+              cp "$apk" "dist/release/BarqDownloader-android-arm64-v8a.apk"
             elif [[ "$base" == *"universal"* ]]; then
-              cp "$apk" "dist/BarqDownloader-android-universal.apk"
-            else
-              cp "$apk" "dist/$base"
+              cp "$apk" "dist/universal/BarqDownloader-android-universal.apk"
+              cp "$apk" "dist/release/BarqDownloader-android-universal.apk"
+              HAS_UNI=true
             fi
           done
-          (cd dist && sha256sum *.apk > SHA256SUMS.txt)
-          ls -lh dist/
 
-      - name: Upload APK Artifacts
+          (cd dist/arm64 && sha256sum *.apk > SHA256SUMS.txt)
+          if [ "$HAS_UNI" = true ]; then
+            (cd dist/universal && sha256sum *.apk > SHA256SUMS.txt)
+          fi
+          (cd dist/release && sha256sum *.apk > SHA256SUMS.txt)
+
+          echo "has_universal=$HAS_UNI" >> "$GITHUB_OUTPUT"
+          ls -lh dist/arm64/ dist/release/
+
+      - name: Upload arm64-v8a APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: BarqDownloader-Android-APKs
-          path: dist/*
+          name: BarqDownloader-android-arm64-v8a
+          path: dist/arm64/*
+          retention-days: 30
+
+      - name: Upload Universal APK Artifact (if built)
+        if: steps.prep.outputs.has_universal == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: BarqDownloader-android-universal
+          path: dist/universal/*
           retention-days: 30
 
       - name: Publish GitHub Release on Tag
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/*
+          files: dist/release/*
           generate_release_notes: true

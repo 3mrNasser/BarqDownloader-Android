@@ -37,8 +37,18 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+        </activity>
 
-            <!-- استقبال الروابط عبر قائمة المشاركة (Share Sheet) -->
+        <!-- نافذة عائمة فوق التطبيق الحالي بدون نقل المستخدم من تطبيقه -->
+        <activity
+            android:name=".ShareSheetActivity"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:launchMode="singleInstance"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@style/Theme.Barq.Translucent"
+            android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />

@@ -72,6 +72,11 @@ class BarqViewModel(application: Application) : AndroidViewModel(application) {
     fun dismissPlaylistDialog() { _playlistProbe.value = null }
     fun dismissShareSheet() { _shareSheetUrl.value = null }
 
+    fun openFromShareSheet(url: String, autoInspect: Boolean) {
+        _urlInput.value = url
+        if (autoInspect) inspectUrl(url)
+    }
+
     fun onSharedTextReceived(raw: String?) {
         val extracted = UrlInspector.extractFirstUrl(raw) ?: return
         _urlInput.value = extracted

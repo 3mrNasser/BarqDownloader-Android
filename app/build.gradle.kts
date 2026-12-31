@@ -5,6 +5,8 @@ plugins {
     id("org.jetbrains.kotlin.plugin.serialization")
 }
 
+val buildUniversal = (project.findProperty("buildUniversal") as? String)?.toBoolean() == true
+
 android {
     namespace = "com.amrnasser.barq"
     compileSdk = 35
@@ -26,7 +28,7 @@ android {
             isEnable = true
             reset()
             include("arm64-v8a")
-            isUniversalApk = true
+            isUniversalApk = buildUniversal
         }
     }
 

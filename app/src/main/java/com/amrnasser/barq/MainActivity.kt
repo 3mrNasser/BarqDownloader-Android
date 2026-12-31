@@ -64,6 +64,10 @@ import com.amrnasser.barq.ui.theme.BarqTheme
 import com.amrnasser.barq.ui.theme.LocalBarqPalette
 
 class MainActivity : ComponentActivity() {
+    companion object {
+        const val EXTRA_PREFILL_URL = "com.amrnasser.barq.EXTRA_PREFILL_URL"
+        const val EXTRA_AUTO_INSPECT = "com.amrnasser.barq.EXTRA_AUTO_INSPECT"
+    }
     private val vm: BarqViewModel by viewModels()
 
     private val permissionLauncher = registerForActivityResult(
@@ -102,6 +106,12 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleIncomingIntent(intent: Intent?) {
+        val prefill = intent?.getStringExtra(EXTRA_PREFILL_URL)
+        if (!prefill.isNullOrBlank()) {
+            val autoInspect = intent.getBooleanExtra(EXTRA_AUTO_INSPECT, false)
+            vm.openFromShareSheet(prefill, autoInspect)
+            return
+        }
         if (intent?.action == Intent.ACTION_SEND && intent.type == "text/plain") {
             vm.onSharedTextReceived(intent.getStringExtra(Intent.EXTRA_TEXT))
         }

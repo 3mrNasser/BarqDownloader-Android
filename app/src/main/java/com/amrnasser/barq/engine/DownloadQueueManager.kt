@@ -113,7 +113,8 @@ class DownloadQueueManager(
         url: String,
         title: String? = null,
         overrideQuality: String? = null,
-        customOptions: TaskCustomOptions? = null
+        customOptions: TaskCustomOptions? = null,
+        customFormatSpec: String = ""
     ) {
         val cfg = configStore.current()
         val stagingRoot = MediaStorageHelper.getStagingRoot(context)
@@ -128,7 +129,7 @@ class DownloadQueueManager(
             playlistTitle = "",
             cfg = cfg,
             customOptions = customOptions
-        )
+        ).copy(customFormatSpec = customFormatSpec)
         _tasks.update { listOf(task) + it }
         ensureServiceRunning()
         schedulePending()
