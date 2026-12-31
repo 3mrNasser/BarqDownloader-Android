@@ -37,10 +37,10 @@ data class AppConfig(
     val autoCheckAppUpdate: Boolean = true,
     // إعدادات عزل الموسيقى بالذكاء الاصطناعي (Stage 3)
     val autoRemoveMusic: Boolean = false,
-    val aiModel: String = "UVR-MDX-NET-Voc_FT.onnx",
+    val aiModel: String = "UVR-MDX-NET-Voc_FT_INT8.onnx",
     val aiOverlap: String = "0.25",
     val aiSaveMode: String = "keep",
-    val aiDevice: String = "cpu",
+    val aiDevice: String = "auto",
     val aiThreads: Int = 0
 )
 

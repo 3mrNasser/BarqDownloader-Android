@@ -111,8 +111,10 @@ private val AI_SAVE_MODES = listOf(
 )
 
 private val AI_DEVICES = listOf(
-    Triple("cpu", "المعالج (CPU — الأضمن والأكثر استقراراً)", "CPU (Most Stable)"),
-    Triple("nnapi", "تسريع العتاد (NNAPI — مع تراجع تلقائي لـ CPU)", "Hardware NNAPI (auto CPU fallback)")
+    Triple("auto", "تلقائي (CPU لـ INT8 و XNNPACK لـ FP32)", "Auto (CPU for INT8, XNNPACK for FP32)"),
+    Triple("xnnpack", "XNNPACK (الأسرع لموديلات FP32 على ARM)", "XNNPACK (Best for FP32 on ARM)"),
+    Triple("cpu", "المعالج (CPU — الأفضل لـ INT8 والأكثر استقراراً)", "CPU (Best for INT8 & Most Stable)"),
+    Triple("nnapi", "تسريع العتاد (NNAPI — مع تراجع تلقائي)", "Hardware NNAPI (auto fallback)")
 )
 
 @Composable

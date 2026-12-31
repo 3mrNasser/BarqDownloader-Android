@@ -1,0 +1,82 @@
+name: Publish AI INT8 Models
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  quantize-and-publish:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install quantization dependencies
+        run: pip install --no-cache-dir onnx onnxruntime numpy
+
+      - name: Download, Quantize (INT8) & Verify MDX-NET Models
+        run: |
+          python - << 'PY'
+          import os
+          import urllib.request
+          import numpy as np
+          import onnxruntime as ort
+          from onnxruntime.quantization import quantize_dynamic, QuantType
+
+          os.makedirs("models_out", exist_ok=True)
+          models = [
+              (
+                  "UVR-MDX-NET-Voc_FT.onnx",
+                  "UVR-MDX-NET-Voc_FT_INT8.onnx",
+                  "https://github.com/TRvlvr/model_repo/releases/download/all_public_uvr_models/UVR-MDX-NET-Voc_FT.onnx",
+              ),
+              (
+                  "Kim_Vocal_2.onnx",
+                  "Kim_Vocal_2_INT8.onnx",
+                  "https://github.com/TRvlvr/model_repo/releases/download/all_public_uvr_models/Kim_Vocal_2.onnx",
+              ),
+          ]
+
+          for src_name, dst_name, url in models:
+              print(f"Downloading {src_name}...")
+              urllib.request.urlretrieve(url, src_name)
+              src_mb = os.path.getsize(src_name) / (1024 * 1024)
+
+              dst_path = os.path.join("models_out", dst_name)
+              print(f"Quantizing {src_name} ({src_mb:.1f} MB) -> {dst_name}...")
+              quantize_dynamic(
+                  model_input=src_name,
+                  model_output=dst_path,
+                  op_types_to_quantize=["Conv", "MatMul", "Gemm"],
+                  weight_type=QuantType.QUInt8,
+              )
+              dst_mb = os.path.getsize(dst_path) / (1024 * 1024)
+              print(f"Quantized size: {dst_mb:.1f} MB")
+
+              # التحقق الفعلي من تشغيل الموديل وسلامة المخرجات
+              sess = ort.InferenceSession(dst_path, providers=["CPUExecutionProvider"])
+              inp = sess.get_inputs()[0]
+              shape = [d if isinstance(d, int) and d > 0 else 1 for d in inp.shape]
+              out = sess.run(None, {inp.name: np.zeros(shape, dtype=np.float32)})[0]
+              assert np.isfinite(out).all(), f"Non-finite output in {dst_name}"
+              print(f"Verified OK: {dst_name} | shape={shape} -> out={out.shape}")
+              os.remove(src_name)
+          PY
+          (cd models_out && sha256sum *.onnx > SHA256SUMS.txt)
+          ls -lh models_out/
+
+      - name: Publish INT8 Models Release (tag ai-models)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ai-models
+          name: Barq AI Models (INT8 ONNX)
+          body: |
+            Quantized INT8 MDX-NET vocal isolation models for Barq Downloader Android (~18 MB each).
+            - `UVR-MDX-NET-Voc_FT_INT8.onnx`
+            - `Kim_Vocal_2_INT8.onnx`
+          files: models_out/*

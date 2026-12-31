@@ -39,6 +39,7 @@ data class AiModelSpec(
     val arTitle: String,
     val enTitle: String,
     val downloadUrl: String,
+    val isInt8: Boolean = false,
     val nFft: Int = 6144,
     val hopLength: Int = 1024,
     val dimF: Int = 3072,
@@ -69,17 +70,35 @@ object AiVocalSeparator {
 
     val models: List<AiModelSpec> = listOf(
         AiModelSpec(
+            fileName = "UVR-MDX-NET-Voc_FT_INT8.onnx",
+            arTitle = "Voc_FT (INT8 — الأسرع والأخف للهاتف • موصى به)",
+            enTitle = "Voc_FT (INT8 — Fastest for Mobile • Recommended)",
+            downloadUrl = "https://github.com/3mrNasser/BarqDownloader-Android/releases/download/ai-models/UVR-MDX-NET-Voc_FT_INT8.onnx",
+            isInt8 = true,
+            nFft = 6144, hopLength = 1024, dimF = 3072, dimT = 256, compensate = 1.035f, approxMb = 18
+        ),
+        AiModelSpec(
+            fileName = "Kim_Vocal_2_INT8.onnx",
+            arTitle = "Kim_Vocal_2 (INT8 — سريع ونقي)",
+            enTitle = "Kim_Vocal_2 (INT8 — Fast & Clean)",
+            downloadUrl = "https://github.com/3mrNasser/BarqDownloader-Android/releases/download/ai-models/Kim_Vocal_2_INT8.onnx",
+            isInt8 = true,
+            nFft = 6144, hopLength = 1024, dimF = 3072, dimT = 256, compensate = 1.009f, approxMb = 18
+        ),
+        AiModelSpec(
             fileName = "UVR-MDX-NET-Voc_FT.onnx",
-            arTitle = "UVR-MDX-NET-Voc_FT (موصى به — الأفضل دقةً)",
-            enTitle = "UVR-MDX-NET-Voc_FT (Recommended — Best Quality)",
+            arTitle = "Voc_FT (FP32 — أعلى نقاء • أبطأ)",
+            enTitle = "Voc_FT (FP32 — Max Quality • Slower)",
             downloadUrl = "https://github.com/TRvlvr/model_repo/releases/download/all_public_uvr_models/UVR-MDX-NET-Voc_FT.onnx",
+            isInt8 = false,
             nFft = 6144, hopLength = 1024, dimF = 3072, dimT = 256, compensate = 1.035f, approxMb = 67
         ),
         AiModelSpec(
             fileName = "Kim_Vocal_2.onnx",
-            arTitle = "Kim_Vocal_2 (سريع ونقي)",
-            enTitle = "Kim_Vocal_2 (Fast & Clean)",
+            arTitle = "Kim_Vocal_2 (FP32 — دقة كاملة)",
+            enTitle = "Kim_Vocal_2 (FP32 — Full Precision)",
             downloadUrl = "https://github.com/TRvlvr/model_repo/releases/download/all_public_uvr_models/Kim_Vocal_2.onnx",
+            isInt8 = false,
             nFft = 6144, hopLength = 1024, dimF = 3072, dimT = 256, compensate = 1.009f, approxMb = 67
         )
     )
@@ -92,8 +111,10 @@ object AiVocalSeparator {
     fun getModelFile(context: Context, fileName: String): File = File(getModelsDir(context), fileName)
 
     fun isModelDownloaded(context: Context, fileName: String): Boolean {
-        val f = getModelFile(context, fileName)
-        return f.exists() && f.length() > 10 * 1024 * 1024L
+        val spec = specFor(fileName)
+        val f = getModelFile(context, spec.fileName)
+        val minBytes = if (spec.isInt8) 8L * 1024 * 1024 else 40L * 1024 * 1024
+        return f.exists() && f.length() > minBytes
     }
 
     fun deleteModel(context: Context, fileName: String): Boolean =
@@ -103,17 +124,27 @@ object AiVocalSeparator {
 
     fun estimateIsolationInfo(config: AppConfig, durationSec: Double? = null): Pair<String, String> {
         val isAr = config.language != "en"
+        val spec = specFor(config.aiModel)
         val totalCores = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
         val effThreads = if (config.aiThreads > 0) min(totalCores, config.aiThreads) else max(2, totalCores - 1)
 
         val ov = config.aiOverlap.toDoubleOrNull()?.coerceIn(0.1, 0.85) ?: 0.25
         val ovMult = 0.75 / max(0.15, 1.0 - ov)
-        var minR = (if (config.aiModel.contains("voc_ft", true)) 2.2 else 2.0) * ovMult
-        var maxR = (if (config.aiModel.contains("voc_ft", true)) 3.6 else 3.2) * ovMult
+        var (minR, maxR) = if (spec.isInt8) {
+            (if (spec.fileName.contains("voc_ft", true)) 1.15 to 2.0 else 1.05 to 1.85)
+        } else {
+            (if (spec.fileName.contains("voc_ft", true)) 2.1 to 3.4 else 1.9 to 3.0)
+        }
+        minR *= ovMult
+        maxR *= ovMult
 
-        if (config.aiDevice == "nnapi") {
-            minR *= 0.75
+        val effDev = resolveEffectiveDevice(config.aiDevice, spec)
+        if (effDev == "xnnpack" && !spec.isInt8) {
+            minR *= 0.82
             maxR *= 0.85
+        } else if (effDev == "nnapi") {
+            minR *= 0.80
+            maxR *= 0.90
         } else if (effThreads < totalCores) {
             val factor = (totalCores.toDouble() / effThreads.toDouble()).pow(0.65)
             minR *= factor
@@ -126,7 +157,11 @@ object AiVocalSeparator {
             else -> ltr(String.format(Locale.US, "%dh %02dm", (s / 3600).toInt(), ((s % 3600) / 60).toInt()))
         }
 
-        val devTag = if (config.aiDevice == "nnapi") "NNAPI" else "CPU (${effThreads}T)"
+        val devTag = when (effDev) {
+            "xnnpack" -> "XNNPACK (${effThreads}T)"
+            "nnapi" -> "NNAPI"
+            else -> "CPU (${effThreads}T)"
+        } + if (spec.isInt8) " • INT8" else " • FP32"
         val ratio = ltr(String.format(Locale.US, "%.1fx – %.1fx", minR, maxR))
 
         val settingsTxt = if (isAr) {
@@ -145,6 +180,15 @@ object AiVocalSeparator {
             "⏱ $ratio ($devTag)"
         }
         return settingsTxt to itemTxt
+    }
+
+    private fun resolveEffectiveDevice(pref: String, spec: AiModelSpec): String {
+        return when (pref.trim().lowercase()) {
+            "xnnpack" -> "xnnpack"
+            "nnapi" -> "nnapi"
+            "cpu" -> "cpu"
+            else -> if (spec.isInt8) "cpu" else "xnnpack"
+        }
     }
 
     suspend fun downloadModel(
@@ -174,6 +218,14 @@ object AiVocalSeparator {
             conn.setRequestProperty("User-Agent", "BarqDownloader-Android")
 
             try {
+                if (conn.responseCode == 404 && spec.isInt8) {
+                    error(
+                        if (isAr)
+                            "ملف INT8 غير منشور بعد — شغّل Workflow (Publish AI INT8 Models) مرة واحدة من تبويب Actions في GitHub."
+                        else
+                            "INT8 model not published yet — run the 'Publish AI INT8 Models' GitHub Actions workflow once."
+                    )
+                }
                 if (conn.responseCode !in 200..299) error("HTTP ${conn.responseCode}")
                 val total = conn.contentLengthLong
                 conn.inputStream.use { input ->
@@ -217,9 +269,6 @@ object AiVocalSeparator {
         }
     }
 
-    /**
-     * يعزل الموسيقى عن ملف فيديو أو صوت (مسار محلي أو content://) ويرجع ملف النتيجة المؤقت الجاهز للتصدير.
-     */
     suspend fun isolateToStagedFile(
         context: Context,
         inputPathOrUri: String,
@@ -234,7 +283,6 @@ object AiVocalSeparator {
         val startNs = System.nanoTime()
 
         try {
-            // 1) التأكد من وجود ملف الموديل (أو تحميله تلقائياً)
             val spec = specFor(config.aiModel)
             if (!isModelDownloaded(context, spec.fileName)) {
                 val dl = downloadModel(context, spec.fileName, config) { p, msg ->
@@ -249,7 +297,6 @@ object AiVocalSeparator {
             }
             val modelFile = getModelFile(context, spec.fileName)
 
-            // 2) تجهيز الملف المصدر محلياً إذا كان content:// URI
             val localSource: File = if (inputPathOrUri.startsWith("content://")) {
                 onProgress(16, tr("1/3 • قراءة الملف من الذاكرة...", "1/3 • Reading media file..."))
                 val ext = resolveExtension(context, inputPathOrUri, originalFileName)
@@ -266,7 +313,6 @@ object AiVocalSeparator {
 
             currentCoroutineContext().ensureActive()
 
-            // 3) استخراج WAV (44.1kHz Stereo 16-bit PCM) عبر FFmpeg
             val inputWav = File(tmpDir, "input.wav")
             val vocalsWav = File(tmpDir, "vocals.wav")
             onProgress(18, tr("1/3 • استخراج الصوت المؤقت (WAV)...", "1/3 • Extracting temporary WAV..."))
@@ -281,7 +327,6 @@ object AiVocalSeparator {
                 )
             }
 
-            // 4) عزل الصوت البشري عبر ONNX Runtime + MDX-NET
             val activeProv = runMdxOnnxSeparation(
                 modelFile = modelFile,
                 spec = spec,
@@ -295,7 +340,6 @@ object AiVocalSeparator {
 
             currentCoroutineContext().ensureActive()
 
-            // 5) دمج الصوت الصافي داخل الملف النهائي عبر FFmpeg
             onProgress(94, tr("3/3 • دمج الصوت الصافي وحفظ الملف...", "3/3 • Muxing clean vocals..."))
             val extLow = localSource.extension.lowercase().ifBlank { "mp4" }
             val stemClean = originalFileName.substringBeforeLast('.').ifBlank { localSource.nameWithoutExtension }
@@ -356,7 +400,6 @@ object AiVocalSeparator {
             val sampleWav = File(tmpDir, "sample.wav")
             val vocalsWav = File(tmpDir, "vocals.wav")
             val usedLabel: String
-            var actualDur = durationSec.toDouble()
 
             if (!sourcePathOrUri.isNullOrBlank()) {
                 onProgress(26, tr("تجهيز عينة $durationSec ثانية من المكتبة...", "Preparing ${durationSec}s library sample..."))
@@ -384,9 +427,8 @@ object AiVocalSeparator {
                 usedLabel = tr("صوت تجريبي مولّد", "Generated Test Audio")
             }
 
-            // حساب الطول الفعلي للعينة بالثواني
             val pcmData = readStereoWav(sampleWav)
-            actualDur = max(1.0, pcmData.first.size / 44100.0)
+            val actualDur = max(1.0, pcmData.first.size / 44100.0)
 
             val t0 = System.nanoTime()
             val provider = runMdxOnnxSeparation(
@@ -441,16 +483,21 @@ object AiVocalSeparator {
 
         val totalCores = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
         val threads = if (config.aiThreads > 0) config.aiThreads.coerceIn(1, totalCores) else max(2, totalCores - 1)
+        val effDev = resolveEffectiveDevice(config.aiDevice, spec)
 
         val env = OrtEnvironment.getEnvironment()
-        var activeProvider = "CPU (${threads}T)"
+        val precTag = if (spec.isInt8) "INT8" else "FP32"
+        var activeProvider = "CPU ${threads}T ($precTag)"
 
-        fun createSession(useNnapi: Boolean): OrtSession {
+        fun createSession(mode: String): OrtSession {
             val opts = OrtSession.SessionOptions().apply {
                 setIntraOpNumThreads(threads)
                 setInterOpNumThreads(1)
                 setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
-                if (useNnapi) addNnapi()
+                when (mode) {
+                    "xnnpack" -> addXnnpack(mapOf("intra_op_num_threads" to threads.toString()))
+                    "nnapi" -> addNnapi()
+                }
             }
             return try {
                 env.createSession(modelFile.absolutePath, opts)
@@ -459,16 +506,22 @@ object AiVocalSeparator {
             }
         }
 
-        val session: OrtSession = if (config.aiDevice == "nnapi") {
-            try {
-                activeProvider = "NNAPI"
-                createSession(true)
-            } catch (_: Exception) {
-                activeProvider = "CPU (${threads}T • fallback)"
-                createSession(false)
+        val session: OrtSession = when (effDev) {
+            "xnnpack" -> try {
+                activeProvider = "XNNPACK ${threads}T ($precTag)"
+                createSession("xnnpack")
+            } catch (_: Throwable) {
+                activeProvider = "CPU ${threads}T ($precTag)"
+                createSession("cpu")
             }
-        } else {
-            createSession(false)
+            "nnapi" -> try {
+                activeProvider = "NNAPI ($precTag)"
+                createSession("nnapi")
+            } catch (_: Throwable) {
+                activeProvider = "CPU ${threads}T ($precTag • fallback)"
+                createSession("cpu")
+            }
+            else -> createSession("cpu")
         }
 
         session.use { sess ->
@@ -487,7 +540,6 @@ object AiVocalSeparator {
             val validChunk = max(hop * 4, chunkSize - 2 * trim)
             val step = max(hop * 2, (validChunk * (1.0 - overlap)).toInt())
 
-            // حساب عدد الأجزاء (Chunks)
             val starts = mutableListOf<Int>()
             var pos = 0
             while (pos < totalSamples) {
@@ -500,7 +552,6 @@ object AiVocalSeparator {
             val outRight = FloatArray(totalSamples)
             val outWeight = FloatArray(totalSamples)
 
-            // نافذة دمج ناعمة بين الأجزاء المتداخلة
             val chunkWin = FloatArray(validChunk) { i ->
                 val edge = min(validChunk / 4, trim)
                 when {
@@ -531,7 +582,6 @@ object AiVocalSeparator {
             for ((cIdx, startPos) in starts.withIndex()) {
                 currentCoroutineContext().ensureActive()
 
-                // تعبئة المقطع مع هوامش trim من اليمين واليسار (Reflect/Zero)
                 padL.fill(0f)
                 padR.fill(0f)
                 val srcOrigin = startPos - trim
@@ -543,11 +593,9 @@ object AiVocalSeparator {
                     }
                 }
 
-                // STFT للقناتين L و R -> inputFlat [1, 4, dimF, dimT]
                 for (t in 0 until dimT) {
                     val fStart = t * hop
 
-                    // Left channel
                     for (n in 0 until nFft) {
                         frameRe[n] = padL[fStart + n] * fft.hannWindow[n]
                         frameIm[n] = 0f
@@ -559,7 +607,6 @@ object AiVocalSeparator {
                         inputFlat[chStride + idx] = frameIm[f]
                     }
 
-                    // Right channel
                     for (n in 0 until nFft) {
                         frameRe[n] = padR[fStart + n] * fft.hannWindow[n]
                         frameIm[n] = 0f
@@ -572,7 +619,6 @@ object AiVocalSeparator {
                     }
                 }
 
-                // تشغيل ONNX Inference
                 OnnxTensor.createTensor(env, FloatBuffer.wrap(inputFlat), tensorShape).use { inTensor ->
                     sess.run(mapOf(inputName to inTensor)).use { results ->
                         val outTensor = results[0] as OnnxTensor
@@ -580,7 +626,6 @@ object AiVocalSeparator {
                     }
                 }
 
-                // ISTFT للقناتين وإعادة تجميع الصوت
                 recL.fill(0f)
                 recR.fill(0f)
                 normArr.fill(0f)
@@ -588,7 +633,6 @@ object AiVocalSeparator {
                 for (t in 0 until dimT) {
                     val fStart = t * hop
 
-                    // Left ISTFT (مع تناظر هيرميتي كامل)
                     frameRe.fill(0f)
                     frameIm.fill(0f)
                     frameRe[0] = outputFlat[t]
@@ -609,7 +653,6 @@ object AiVocalSeparator {
                         normArr[fStart + n] += fft.hannWindowSq[n]
                     }
 
-                    // Right ISTFT
                     frameRe.fill(0f)
                     frameIm.fill(0f)
                     frameRe[0] = outputFlat[2 * chStride + t]
@@ -629,7 +672,6 @@ object AiVocalSeparator {
                     }
                 }
 
-                // تطبيع ودمج المقطع الصالح داخل الناتج النهائي
                 val outOffsetInRec = halfFft + trim
                 for (i in 0 until validChunk) {
                     val dstIdx = startPos + i
@@ -654,7 +696,6 @@ object AiVocalSeparator {
                 onProgress(pct, msg)
             }
 
-            // القسمة على الأوزان وتطبيق معامل التعويض (compensate)
             val comp = spec.compensate
             for (i in 0 until totalSamples) {
                 val w = outWeight[i]
@@ -770,12 +811,12 @@ object AiVocalSeparator {
             put("WAVE".toByteArray(Charsets.US_ASCII))
             put("fmt ".toByteArray(Charsets.US_ASCII))
             putInt(16)
-            putShort(1) // PCM
-            putShort(2) // Stereo
+            putShort(1)
+            putShort(2)
             putInt(sampleRate)
             putInt(sampleRate * 4)
-            putShort(4) // Block align
-            putShort(16) // Bits per sample
+            putShort(4)
+            putShort(16)
             put("data".toByteArray(Charsets.US_ASCII))
             putInt(dataBytes)
         }.array()
