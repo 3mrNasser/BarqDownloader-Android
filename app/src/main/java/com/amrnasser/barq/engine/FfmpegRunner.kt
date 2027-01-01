@@ -1,6 +1,7 @@
 package com.amrnasser.barq.engine
 
 import android.content.Context
+import com.yausername.ffmpeg.FFmpeg
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -15,13 +16,29 @@ object FfmpegRunner {
     private var cachedBinary: File? = null
 
     fun findFfmpegBinary(context: Context): File? {
-        cachedBinary?.takeIf { it.exists() && it.canExecute() }?.let { return it }
+        cachedBinary?.takeIf { it.exists() }?.let { return it }
+
+        runCatching { FFmpeg.getInstance().init(context) }
+
+        val nativeDir = context.applicationInfo.nativeLibraryDir?.let { File(it) }
+        if (nativeDir != null && nativeDir.exists()) {
+            val libFfmpeg = File(nativeDir, "libffmpeg.so")
+            if (libFfmpeg.exists()) {
+                cachedBinary = libFfmpeg
+                return libFfmpeg
+            }
+            nativeDir.listFiles()?.firstOrNull {
+                it.name == "ffmpeg" || it.name == "libffmpeg.so"
+            }?.let {
+                cachedBinary = it
+                return it
+            }
+        }
 
         val searchRoots = listOf(
             File(context.noBackupFilesDir, "youtubedl-android"),
             File(context.filesDir, "youtubedl-android")
         )
-
         for (root in searchRoots) {
             if (!root.exists()) continue
             val direct = listOf(
@@ -29,11 +46,11 @@ object FfmpegRunner {
                 File(root, "packages/ffmpeg/bin/ffmpeg"),
                 File(root, "ffmpeg/usr/bin/ffmpeg"),
                 File(root, "ffmpeg/bin/ffmpeg")
-            ).firstOrNull { it.exists() && it.isFile }
+            ).firstOrNull { it.exists() }
 
             val found = direct ?: root.walkTopDown()
                 .maxDepth(6)
-                .firstOrNull { it.isFile && it.name == "ffmpeg" }
+                .firstOrNull { (it.name == "ffmpeg" || it.name == "libffmpeg.so") && it.exists() }
 
             if (found != null) {
                 runCatching { found.setExecutable(true, false) }
@@ -52,7 +69,13 @@ object FfmpegRunner {
         )
         for (root in roots) {
             if (!root.exists()) continue
-            root.walkTopDown().maxDepth(5).forEach { f ->
+            listOf(
+                File(root, "packages/ffmpeg/usr/lib"),
+                File(root, "packages/python/usr/lib"),
+                File(root, "packages/aria2c/usr/lib")
+            ).filter { it.isDirectory }.forEach { dirs += it.absolutePath }
+
+            root.walkTopDown().maxDepth(6).forEach { f ->
                 if (f.isDirectory && f.name == "lib") {
                     dirs += f.absolutePath
                 }
@@ -65,7 +88,10 @@ object FfmpegRunner {
 
     suspend fun run(context: Context, args: List<String>): FfmpegResult = withContext(Dispatchers.IO) {
         val bin = findFfmpegBinary(context)
-            ?: return@withContext FfmpegResult(false, -1, "FFmpeg binary not initialized yet")
+            ?: return@withContext FfmpegResult(
+                false, -1,
+                "FFmpeg binary not found (nativeDir=${context.applicationInfo.nativeLibraryDir})"
+            )
 
         val cmd = ArrayList<String>(args.size + 1).apply {
             add(bin.absolutePath)
@@ -73,6 +99,7 @@ object FfmpegRunner {
         }
         val pb = ProcessBuilder(cmd).redirectErrorStream(true)
         pb.environment()["LD_LIBRARY_PATH"] = buildLdLibraryPath(context)
+        pb.environment()["TMPDIR"] = context.cacheDir.absolutePath
 
         val proc = pb.start()
         val lines = ArrayDeque<String>(24)

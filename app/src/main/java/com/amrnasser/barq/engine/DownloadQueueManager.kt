@@ -53,6 +53,7 @@ class DownloadQueueManager(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val scheduleMutex = Mutex()
     private val promptMutex = Mutex()
+    private val updateMutex = Mutex()
 
     private class RunningJob {
         var job: Job? = null
@@ -68,6 +69,9 @@ class DownloadQueueManager(
 
     private val _engineError = MutableStateFlow("")
     val engineError: StateFlow<String> = _engineError.asStateFlow()
+
+    private val _ytdlpVersion = MutableStateFlow("")
+    val ytdlpVersion: StateFlow<String> = _ytdlpVersion.asStateFlow()
 
     private val _tasks = MutableStateFlow<List<DownloadTaskItem>>(emptyList())
     val tasks: StateFlow<List<DownloadTaskItem>> = _tasks.asStateFlow()
@@ -86,9 +90,13 @@ class DownloadQueueManager(
                 YoutubeDL.getInstance().init(context)
                 runCatching { FFmpeg.getInstance().init(context) }
                 runCatching { Aria2c.getInstance().init(context) }
+                _ytdlpVersion.value = runCatching { YoutubeDL.getInstance().version(context) }.getOrNull().orEmpty()
                 _engineStatus.value = EngineStatus.READY
                 _engineError.value = ""
                 schedulePending()
+                if (configStore.current().autoUpdateYtDlp) {
+                    launch { runCatching { updateYtDlp(configStore.current().ytdlpChannel) } }
+                }
             } catch (e: Exception) {
                 _engineStatus.value = EngineStatus.ERROR
                 _engineError.value = e.message ?: "Unknown init error"
@@ -97,21 +105,24 @@ class DownloadQueueManager(
     }
 
     suspend fun updateYtDlp(channelKey: String): Result<String> = withContext(Dispatchers.IO) {
-        runCatching {
-            val channel = when (channelKey.lowercase()) {
-                "nightly" -> YoutubeDL.UpdateChannel._NIGHTLY
-                "master" -> YoutubeDL.UpdateChannel._MASTER
-                else -> YoutubeDL.UpdateChannel._STABLE
-            }
-            val status = YoutubeDL.getInstance().updateYoutubeDL(context, channel)
-            val ver = runCatching { YoutubeDL.getInstance().version(context) }.getOrNull().orEmpty()
-            when (status) {
-                YoutubeDL.UpdateStatus.DONE ->
-                    tr("تم تحديث yt-dlp بنجاح ($ver) ✓", "yt-dlp updated successfully ($ver) ✓")
-                YoutubeDL.UpdateStatus.ALREADY_UP_TO_DATE ->
-                    tr("yt-dlp على أحدث إصدار بالفعل ($ver)", "yt-dlp is already up to date ($ver)")
-                else ->
-                    tr("اكتمل فحص التحديث ($ver)", "Update check completed ($ver)")
+        updateMutex.withLock {
+            runCatching {
+                val channel = when (channelKey.lowercase()) {
+                    "nightly" -> YoutubeDL.UpdateChannel._NIGHTLY
+                    "master" -> YoutubeDL.UpdateChannel._MASTER
+                    else -> YoutubeDL.UpdateChannel._STABLE
+                }
+                val status = YoutubeDL.getInstance().updateYoutubeDL(context, channel)
+                val ver = runCatching { YoutubeDL.getInstance().version(context) }.getOrNull().orEmpty()
+                if (ver.isNotBlank()) _ytdlpVersion.value = ver
+                when (status) {
+                    YoutubeDL.UpdateStatus.DONE ->
+                        tr("تم تحديث yt-dlp بنجاح ($ver) ✓", "yt-dlp updated successfully ($ver) ✓")
+                    YoutubeDL.UpdateStatus.ALREADY_UP_TO_DATE ->
+                        tr("yt-dlp على أحدث إصدار بالفعل ($ver)", "yt-dlp is already up to date ($ver)")
+                    else ->
+                        tr("اكتمل فحص التحديث ($ver)", "Update check completed ($ver)")
+                }
             }
         }
     }
@@ -276,7 +287,8 @@ class DownloadQueueManager(
             val cfg = configStore.current()
             File(task.targetDir).mkdirs()
 
-            val needQualityCheck = task.customFormatSpec.isBlank() &&
+            val skipPreProbe = UrlInspector.isInstagramUrl(task.url) && task.qualityKey != "ask"
+            val needQualityCheck = !skipPreProbe && task.customFormatSpec.isBlank() &&
                 (task.qualityKey == "ask" || task.qualityKey.toIntOrNull() != null)
 
             if (needQualityCheck) {
@@ -394,45 +406,79 @@ class DownloadQueueManager(
             val req = YtDlpRequestBuilder.buildDownloadRequest(task, cfg, MediaStorageHelper.getArchiveFile(context))
             var detectedFile = ""
             var skippedArchive = false
+            var skippedLive = false
+            var streamDestCount = 0
+            var currentStreamIsAudio = task.qualityKey == "mp3"
 
             val resp = YoutubeDL.getInstance().execute(req, taskId) { progress, etaSec, line ->
-                if (line.contains("has already been recorded in the archive", true)) {
+                val trimmed = line.trim()
+                if (trimmed.contains("has already been recorded in the archive", true)) {
                     skippedArchive = true
                 }
-                if (line.startsWith("BARQ_TITLE|")) {
-                    val t = line.removePrefix("BARQ_TITLE|").trim()
+                if (trimmed.contains("does not pass filter (!is_live)", true)) {
+                    skippedLive = true
+                }
+                if (trimmed.startsWith("BARQ_TITLE|")) {
+                    val t = trimmed.removePrefix("BARQ_TITLE|").trim()
                     if (t.isNotBlank()) updateTask(taskId) { it.copy(title = t) }
                     return@execute
                 }
-                if (line.startsWith("BARQ_FILE|")) {
-                    val fp = line.removePrefix("BARQ_FILE|").trim()
+                if (trimmed.startsWith("BARQ_FILE|")) {
+                    val fp = trimmed.removePrefix("BARQ_FILE|").trim()
                     if (fp.isNotBlank()) detectedFile = fp
+                    return@execute
+                }
+                if (trimmed.startsWith("[download] Destination:", true)) {
+                    streamDestCount++
+                    val low = trimmed.lowercase()
+                    currentStreamIsAudio = task.qualityKey == "mp3" ||
+                        (streamDestCount >= 2) ||
+                        low.endsWith(".m4a") || low.endsWith(".opus") || low.endsWith(".mp3")
                     return@execute
                 }
 
                 when {
-                    line.contains("[Merger]", true) -> updateTask(taskId) {
-                        it.copy(stageKey = "merge", stageText = tr("دمج (FFmpeg)", "Merging"), isIndeterminate = true, detailText = tr("جاري دمج الفيديو والصوت...", "Merging video & audio..."))
+                    trimmed.contains("[Merger]", true) -> updateTask(taskId) {
+                        it.copy(stageKey = "merge", stageText = tr("3. دمج (FFmpeg)", "3. Merging"), isIndeterminate = true, detailText = tr("جاري دمج الفيديو والصوت...", "Merging video & audio..."))
                     }
-                    line.contains("[ExtractAudio]", true) -> updateTask(taskId) {
-                        it.copy(stageKey = "convert", stageText = tr("تحويل MP3", "Converting MP3"), isIndeterminate = true, detailText = tr("جاري استخراج الصوت...", "Extracting audio..."))
+                    trimmed.contains("[ExtractAudio]", true) -> updateTask(taskId) {
+                        it.copy(stageKey = "convert", stageText = tr("3. تحويل MP3", "3. Converting MP3"), isIndeterminate = true, detailText = tr("جاري استخراج الصوت...", "Extracting audio..."))
                     }
-                    line.contains("[Metadata]", true) || line.contains("[EmbedThumbnail]", true) || line.contains("[EmbedSubtitle]", true) -> updateTask(taskId) {
-                        it.copy(stageKey = "metadata", stageText = tr("البيانات والغلاف", "Metadata"), isIndeterminate = true, detailText = tr("تضمين البيانات داخل الملف...", "Embedding metadata..."))
+                    trimmed.contains("[Metadata]", true) || trimmed.contains("[EmbedThumbnail]", true) || trimmed.contains("[EmbedSubtitle]", true) -> updateTask(taskId) {
+                        it.copy(stageKey = "metadata", stageText = tr("4. البيانات والغلاف", "4. Metadata"), isIndeterminate = true, detailText = tr("تضمين البيانات داخل الملف...", "Embedding metadata..."))
                     }
                     progress >= 0f -> {
                         val pct = progress.toInt().coerceIn(0, 99)
-                        val etaStr = if (etaSec > 0) " • ETA ${FormatHelper.formatDuration(etaSec.toDouble())}" else ""
+                        val cleanDetail = if (trimmed.startsWith("[download]", true)) {
+                            ltr(trimmed.removePrefix("[download]").trim().replace(Regex("\\s+"), " "))
+                        } else {
+                            val etaStr = if (etaSec > 0) " • ETA ${FormatHelper.formatDuration(etaSec.toDouble())}" else ""
+                            "${ltr("$pct%")}$etaStr"
+                        }
+                        val isAud = currentStreamIsAudio
                         updateTask(taskId) { cur ->
-                            val stKey = if (cur.qualityKey == "mp3") "audio" else "video"
-                            val stLbl = if (cur.qualityKey == "mp3") tr("تحميل الصوت", "Audio") else tr("تحميل الفيديو", "Video")
+                            val stKey = if (isAud) "audio" else "video"
+                            val stLbl = if (isAud) tr("2. الصوت", "2. Audio") else tr("1. الفيديو", "1. Video")
                             cur.copy(
                                 status = DownloadStatus.DOWNLOADING,
                                 stageKey = stKey,
                                 stageText = stLbl,
                                 isIndeterminate = false,
                                 progress = pct,
-                                detailText = "${ltr("$pct%")}$etaStr"
+                                detailText = cleanDetail
+                            )
+                        }
+                    }
+                    trimmed.startsWith("[download]", true) && trimmed.contains(" at ", true) -> {
+                        val cleanDetail = ltr(trimmed.removePrefix("[download]").trim().replace(Regex("\\s+"), " "))
+                        val isAud = currentStreamIsAudio
+                        updateTask(taskId) { cur ->
+                            cur.copy(
+                                status = DownloadStatus.DOWNLOADING,
+                                stageKey = if (isAud) "audio" else "video",
+                                stageText = if (isAud) tr("2. الصوت", "2. Audio") else tr("1. الفيديو", "1. Video"),
+                                isIndeterminate = true,
+                                detailText = cleanDetail
                             )
                         }
                     }
@@ -445,7 +491,24 @@ class DownloadQueueManager(
                 resp.out.lineSequence().forEach { ln ->
                     if (ln.startsWith("BARQ_FILE|")) detectedFile = ln.removePrefix("BARQ_FILE|").trim()
                     if (ln.contains("has already been recorded in the archive", true)) skippedArchive = true
+                    if (ln.contains("does not pass filter (!is_live)", true)) skippedLive = true
                 }
+            }
+
+            if (skippedLive) {
+                updateTask(taskId) {
+                    it.copy(
+                        status = DownloadStatus.FAILED,
+                        stageKey = "failed",
+                        stageText = tr("بث مباشر", "Live Stream"),
+                        isIndeterminate = false,
+                        detailText = tr(
+                            "هذا بث مباشر نشط — تم إيقافه تلقائياً لحماية الباقة (يمكنك تحميله بعد انتهاء البث).",
+                            "Active live stream blocked automatically to protect mobile data (download after stream ends)."
+                        )
+                    )
+                }
+                return
             }
 
             val latestTask = getTask(taskId) ?: return
@@ -460,7 +523,6 @@ class DownloadQueueManager(
 
                 val shouldRemoveMusic = latestTask.autoRemoveMusicOverride ?: cfg.autoRemoveMusic
                 if (shouldRemoveMusic) {
-                    // تحرير خانة التحميل فوراً ليبدأ الفيديو التالي بالتوازي
                     releaseDownloadSlot()
 
                     val replaceOrig = cfg.aiSaveMode == "replace"
@@ -572,6 +634,14 @@ class DownloadQueueManager(
                         return
                     }
                 } else {
+                    updateTask(taskId) {
+                        it.copy(
+                            stageKey = "metadata",
+                            stageText = tr("حفظ الملف...", "Saving..."),
+                            isIndeterminate = true,
+                            detailText = tr("جاري الحفظ في Downloads/Barq...", "Saving to Downloads/Barq...")
+                        )
+                    }
                     finalSize = stagedFile.length()
                     val record = MediaStorageHelper.exportAndBuildRecord(
                         context = context,
@@ -756,11 +826,32 @@ class DownloadQueueManager(
     }
 
     fun cleanAllTempFiles(): TempCleanupResult {
+        val stagingRoot = MediaStorageHelper.getStagingRoot(context)
+        val queueIdle = _tasks.value.none {
+            it.status == DownloadStatus.DOWNLOADING ||
+                it.status == DownloadStatus.PAUSED ||
+                it.status == DownloadStatus.QUEUED
+        }
+        if (queueIdle) {
+            var deleted = 0
+            var skipped = 0
+            var freed = 0L
+            stagingRoot.walkBottomUp().forEach { f ->
+                if (f == stagingRoot) return@forEach
+                if (f.isFile) {
+                    val sz = f.length()
+                    if (f.delete()) { deleted++; freed += sz } else { skipped++ }
+                } else if (f.isDirectory && f.listFiles().isNullOrEmpty()) {
+                    f.delete()
+                }
+            }
+            return TempCleanupResult(deleted, freed, skipped)
+        }
         val protectedStems = _tasks.value
             .filter { it.status == DownloadStatus.DOWNLOADING || it.status == DownloadStatus.PAUSED }
             .flatMap { listOfNotNull(it.customFileName.takeIf(String::isNotBlank), it.title.takeIf(String::isNotBlank)) }
             .map { TempFileCleaner.sanitizeFileStem(it) }
-        return TempFileCleaner.cleanupAllTempFiles(listOf(MediaStorageHelper.getStagingRoot(context)), protectedStems)
+        return TempFileCleaner.cleanupAllTempFiles(listOf(stagingRoot), protectedStems)
     }
 
     private fun ensureServiceRunning() {

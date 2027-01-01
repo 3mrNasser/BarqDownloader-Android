@@ -60,6 +60,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.amrnasser.barq.data.WebCookieExporter
 import com.amrnasser.barq.engine.AiVocalSeparator
 import com.amrnasser.barq.engine.AppUpdateService
 import com.amrnasser.barq.i18n.BarqStrings
@@ -125,6 +126,7 @@ fun SettingsScreen(vm: BarqViewModel) {
     val aiState by vm.aiState.collectAsState()
     val benchState by vm.aiBenchState.collectAsState()
     val isUpdating by vm.isUpdatingEngine.collectAsState()
+    val ytdlpVer by vm.ytdlpVersion.collectAsState()
     val isCheckingAppUpd by vm.isCheckingUpdate.collectAsState()
     val archiveCount by vm.archiveCount.collectAsState()
     val isAr = cfg.language != "en"
@@ -251,7 +253,7 @@ fun SettingsScreen(vm: BarqViewModel) {
             )
         }
 
-        // 4) إزالة الموسيقى بالذكاء الاصطناعي (AI Vocal Isolation — ONNX Runtime Mobile)
+        // 4) إزالة الموسيقى بالذكاء الاصطناعي (ONNX Runtime Mobile)
         SectionCard(title = BarqStrings.get(cfg.language, "sec_ai"), accentSecondary = true) {
             SwitchRow(BarqStrings.get(cfg.language, "chk_auto_nomusic"), cfg.autoRemoveMusic) { v ->
                 vm.updateConfig { it.copy(autoRemoveMusic = v) }
@@ -266,7 +268,6 @@ fun SettingsScreen(vm: BarqViewModel) {
                 onSelect = { v -> vm.updateConfig { it.copy(aiModel = v) } }
             )
 
-            // حالة ملف الموديل وزر التحميل / الحذف
             Surface(
                 shape = RoundedCornerShape(9.dp),
                 color = pal.cardAlt,
@@ -365,10 +366,8 @@ fun SettingsScreen(vm: BarqViewModel) {
                 onSelect = { v -> vm.updateConfig { it.copy(aiThreads = v.toIntOrNull() ?: 0) } }
             )
 
-            // تقدير الوقت
             Text(aiEstText, color = pal.textMuted, fontSize = 11.5.sp, modifier = Modifier.padding(vertical = 4.dp))
 
-            // اختبار قياس السرعة الفعلي (Benchmark)
             Surface(
                 shape = RoundedCornerShape(10.dp),
                 color = pal.cardAlt,
@@ -503,7 +502,7 @@ fun SettingsScreen(vm: BarqViewModel) {
             }
         }
 
-        // 6) الأرشيف (Archive)
+        // 6) الأرشيف
         SectionCard(title = BarqStrings.get(cfg.language, "sec_archive")) {
             SwitchRow(BarqStrings.get(cfg.language, "chk_enable_archive"), cfg.useArchive) { v ->
                 vm.updateConfig { it.copy(useArchive = v) }
@@ -552,17 +551,32 @@ fun SettingsScreen(vm: BarqViewModel) {
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
+                val loggedSites = remember(cfg.cookiesFilePath) {
+                    WebCookieExporter.detectLoggedInSites(cfg.cookiesFilePath)
+                }
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                     Icon(Icons.Rounded.Cookie, contentDescription = null, tint = pal.accent, modifier = Modifier.size(20.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = if (cfg.cookiesFilePath.isNotBlank())
-                            (if (isAr) "ملف cookies.txt جاهز ✓" else "cookies.txt imported ✓")
-                        else
-                            (if (isAr) "بدون ملف كوكيز" else "No cookies file"),
-                        color = if (cfg.cookiesFilePath.isNotBlank()) pal.accentText else pal.textMuted,
-                        fontSize = 13.sp
-                    )
+                    Column {
+                        Text(
+                            text = if (cfg.cookiesFilePath.isNotBlank())
+                                (if (isAr) "ملف cookies.txt جاهز ✓" else "cookies.txt imported ✓")
+                            else
+                                (if (isAr) "بدون ملف كوكيز" else "No cookies file"),
+                            color = if (cfg.cookiesFilePath.isNotBlank()) pal.accentText else pal.textMuted,
+                            fontSize = 13.sp
+                        )
+                        if (cfg.cookiesFilePath.isNotBlank()) {
+                            Text(
+                                text = if (loggedSites.isNotEmpty())
+                                    (if (isAr) "جلسات نشطة: ${loggedSites.joinToString(" • ")}" else "Active sessions: ${loggedSites.joinToString(" • ")}")
+                                else
+                                    (if (isAr) "⚠ لا توجد جلسة دخول فعالة (أعد تسجيل الدخول)" else "⚠ No active login session found"),
+                                color = if (loggedSites.isNotEmpty()) pal.textMuted else pal.warnText,
+                                fontSize = 11.sp
+                            )
+                        }
+                    }
                 }
                 if (cfg.cookiesFilePath.isNotBlank()) {
                     TextButton(onClick = { vm.clearCookies() }) {
@@ -611,6 +625,18 @@ fun SettingsScreen(vm: BarqViewModel) {
                 }
             }
             HorizontalDivider(color = pal.border, modifier = Modifier.padding(vertical = 6.dp))
+            if (ytdlpVer.isNotBlank()) {
+                Text(
+                    text = "yt-dlp: ${ltr(ytdlpVer)}",
+                    color = pal.accentText,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+            SwitchRow(
+                if (isAr) "تحديث yt-dlp تلقائياً عند بدء التشغيل" else "Auto-update yt-dlp on startup",
+                cfg.autoUpdateYtDlp
+            ) { v -> vm.updateConfig { it.copy(autoUpdateYtDlp = v) } }
             DropdownSettingRow(
                 label = if (isAr) "فرع تحديث yt-dlp" else "yt-dlp Update Channel",
                 selectedKey = cfg.ytdlpChannel,

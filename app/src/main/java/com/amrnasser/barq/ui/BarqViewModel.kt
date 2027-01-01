@@ -29,6 +29,7 @@ class BarqViewModel(application: Application) : AndroidViewModel(application) {
     val tasks = app.queueManager.tasks
     val engineStatus = app.queueManager.engineStatus
     val engineError = app.queueManager.engineError
+    val ytdlpVersion = app.queueManager.ytdlpVersion
     val activeQualityPrompt = app.queueManager.activePrompt
     val libraryRecords = app.libraryStore.records
     val aiState = app.aiQueueManager.state
@@ -234,7 +235,6 @@ class BarqViewModel(application: Application) : AndroidViewModel(application) {
     fun clearCompleted() = app.queueManager.clearCompleted()
     fun retryEngineInit() = app.queueManager.initializeEngine()
 
-    // ==================== AI Vocal Isolation Actions ====================
     fun enqueueLibraryAi(record: LibraryRecord) {
         val msg = app.aiQueueManager.enqueueLibraryRecord(record)
         _snackbarMsg.value = msg
@@ -296,10 +296,10 @@ class BarqViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun onWebCookiesSaved(path: String, count: Int) {
+    fun onWebCookiesSaved(path: String, count: Int, userAgent: String = "") {
         _showCookieWebDialog.value = false
-        updateConfig { it.copy(cookiesFilePath = path) }
-        _snackbarMsg.value = tr("تم حفظ $count كوكيز بنجاح ✓ — جرّب التحميل الآن", "Saved $count cookies ✓ — ready to download")
+        updateConfig { it.copy(cookiesFilePath = path, cookieUserAgent = userAgent) }
+        _snackbarMsg.value = tr("تم حفظ $count كوكيز جلسة بنجاح ✓ — جرّب التحميل الآن", "Saved $count session cookies ✓ — ready to download")
     }
 
     fun showCookieError(msg: String) {
@@ -308,7 +308,7 @@ class BarqViewModel(application: Application) : AndroidViewModel(application) {
 
     fun clearCookies() {
         WebCookieExporter.clearAllCookies(app)
-        updateConfig { it.copy(cookiesFilePath = "") }
+        updateConfig { it.copy(cookiesFilePath = "", cookieUserAgent = "") }
         _snackbarMsg.value = tr("تم مسح الكوكيز بنجاح", "Cookies cleared")
     }
 

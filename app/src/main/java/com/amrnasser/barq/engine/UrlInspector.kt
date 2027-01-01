@@ -21,10 +21,30 @@ import java.io.File
 object UrlInspector {
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
     private val urlRegex = Regex("""https?://\S+""", RegexOption.IGNORE_CASE)
+    private val igMediaRegex = Regex("""/(reel|reels|p|tv)/([A-Za-z0-9_-]+)""", RegexOption.IGNORE_CASE)
 
     fun extractFirstUrl(text: String?): String? {
         if (text.isNullOrBlank()) return null
         return urlRegex.find(text.trim())?.value?.trimEnd('.', ',', ')', ']', '"', '\'')
+    }
+
+    fun isInstagramUrl(url: String?): Boolean {
+        val host = runCatching { Uri.parse(url.orEmpty()).host?.lowercase() }.getOrNull().orEmpty()
+        return host == "instagram.com" || host.endsWith(".instagram.com") || host == "instagr.am"
+    }
+
+    fun normalizeUrl(rawUrl: String): String {
+        val trimmed = rawUrl.trim()
+        val uri = runCatching { Uri.parse(trimmed) }.getOrNull() ?: return trimmed
+        if (isInstagramUrl(trimmed)) {
+            val match = igMediaRegex.find(uri.path.orEmpty())
+            if (match != null) {
+                val type = match.groupValues[1].lowercase().let { if (it == "reels") "reel" else it }
+                val code = match.groupValues[2]
+                return "https://www.instagram.com/$type/$code/"
+            }
+        }
+        return trimmed
     }
 
     fun isValidHttpUrl(text: String?): Boolean {
@@ -61,7 +81,8 @@ object UrlInspector {
         return list.startsWith("RD") || list.startsWith("UL") || list.startsWith("PU")
     }
 
-    suspend fun probeUrl(url: String, config: AppConfig): Result<ProbeResult> = withContext(Dispatchers.IO) {
+    suspend fun probeUrl(rawUrl: String, config: AppConfig): Result<ProbeResult> = withContext(Dispatchers.IO) {
+        val url = normalizeUrl(rawUrl)
         if (!isValidHttpUrl(url)) {
             return@withContext Result.failure(IllegalArgumentException("Invalid URL"))
         }
@@ -151,7 +172,8 @@ object UrlInspector {
         }
     }
 
-    suspend fun probeSingleVideoJson(url: String, config: AppConfig): Result<JsonObject> = withContext(Dispatchers.IO) {
+    suspend fun probeSingleVideoJson(rawUrl: String, config: AppConfig): Result<JsonObject> = withContext(Dispatchers.IO) {
+        val url = normalizeUrl(rawUrl)
         runCatching {
             val req = YoutubeDLRequest(url).apply {
                 addOption("--no-playlist")
@@ -172,6 +194,9 @@ object UrlInspector {
         }
         if (config.cookiesFilePath.isNotBlank() && File(config.cookiesFilePath).exists()) {
             req.addOption("--cookies", config.cookiesFilePath)
+            if (config.cookieUserAgent.isNotBlank()) {
+                req.addOption("--user-agent", config.cookieUserAgent)
+            }
         }
     }
 

@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Save
@@ -56,7 +57,7 @@ import com.amrnasser.barq.ui.theme.LocalBarqPalette
 @Composable
 fun CookieLoginDialog(
     lang: String,
-    onSaved: (path: String, count: Int) -> Unit,
+    onSaved: (path: String, count: Int, userAgent: String) -> Unit,
     onError: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -67,6 +68,7 @@ fun CookieLoginDialog(
     var selectedSite by remember { mutableStateOf(WebCookieExporter.sites.first()) }
     var currentUrl by remember { mutableStateOf(selectedSite.loginUrl) }
     var pageProgress by remember { mutableIntStateOf(0) }
+    var localError by remember { mutableStateOf<String?>(null) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
 
     DisposableEffect(Unit) {
@@ -88,7 +90,6 @@ fun CookieLoginDialog(
             modifier = Modifier.fillMaxSize()
         ) {
             Column(Modifier.fillMaxSize().statusBarsPadding()) {
-                // الشريط العلوي
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -107,16 +108,22 @@ fun CookieLoginDialog(
                             fontSize = 15.sp
                         )
                         Text(
-                            text = if (isAr) "سجّل دخولك ثم اضغط حفظ الكوكيز" else "Log in, then tap Save Cookies",
+                            text = if (isAr) "سجّل دخولك حتى تفتح الصفحة الرئيسية ثم اضغط حفظ" else "Log in until home loads, then tap Save",
                             color = pal.textMuted,
                             fontSize = 11.5.sp
                         )
                     }
                     Button(
                         onClick = {
-                            WebCookieExporter.exportCookiesForSite(context, selectedSite, currentUrl)
-                                .onSuccess { (path, count) -> onSaved(path, count) }
-                                .onFailure { err -> onError(err.message ?: "Failed to save cookies") }
+                            localError = null
+                            val ua = webViewRef?.settings?.userAgentString.orEmpty()
+                            WebCookieExporter.exportCookiesForSite(context, selectedSite, currentUrl, isAr)
+                                .onSuccess { (path, count) -> onSaved(path, count, ua) }
+                                .onFailure { err ->
+                                    val msg = err.message ?: "Failed to save cookies"
+                                    localError = msg
+                                    onError(msg)
+                                }
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = pal.accent, contentColor = pal.accentOn),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
@@ -127,7 +134,6 @@ fun CookieLoginDialog(
                     }
                 }
 
-                // شريط اختيار المنصة
                 LazyRow(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -139,11 +145,29 @@ fun CookieLoginDialog(
                         FilterChip(
                             selected = selectedSite.id == site.id,
                             onClick = {
+                                localError = null
                                 selectedSite = site
                                 currentUrl = site.loginUrl
                                 webViewRef?.loadUrl(site.loginUrl)
                             },
                             label = { Text(if (isAr) site.arName else site.enName, fontSize = 12.sp) }
+                        )
+                    }
+                }
+
+                if (!localError.isNullOrBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = pal.dangerBg,
+                        border = BorderStroke(1.dp, pal.dangerBorder),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                        Text(
+                            text = localError!!,
+                            color = pal.dangerText,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(10.dp)
                         )
                     }
                 }
@@ -159,7 +183,6 @@ fun CookieLoginDialog(
                     HorizontalDivider(color = pal.border)
                 }
 
-                // متصفح WebView
                 AndroidView(
                     modifier = Modifier.fillMaxWidth().weight(1f),
                     factory = { ctx ->
@@ -177,7 +200,6 @@ fun CookieLoginDialog(
                             settings.databaseEnabled = true
                             settings.useWideViewPort = true
                             settings.loadWithOverviewMode = true
-                            // إزالة وسم "; wv" لتفادي رفض تسجيل الدخول في Google و Instagram
                             settings.userAgentString = settings.userAgentString.replace("; wv", "")
 
                             webViewClient = object : WebViewClient() {

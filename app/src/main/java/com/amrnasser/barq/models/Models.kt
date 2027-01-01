@@ -32,10 +32,12 @@ data class AppConfig(
     val useProxy: Boolean = false,
     val proxyUrl: String = "",
     val cookiesFilePath: String = "",
+    val cookieUserAgent: String = "",
     val playlistMode: Boolean = false,
     val ytdlpChannel: String = "stable",
+    val autoUpdateYtDlp: Boolean = true,
     val autoCheckAppUpdate: Boolean = true,
-    // إعدادات عزل الموسيقى بالذكاء الاصطناعي (Stage 3)
+    // إعدادات عزل الموسيقى بالذكاء الاصطناعي
     val autoRemoveMusic: Boolean = false,
     val aiModel: String = "UVR-MDX-NET-Voc_FT_INT8.onnx",
     val aiOverlap: String = "0.25",

@@ -42,12 +42,18 @@ object YtDlpRequestBuilder {
     }
 
     fun buildDownloadRequest(task: DownloadTaskItem, config: AppConfig, archiveFile: File): YoutubeDLRequest {
-        val req = YoutubeDLRequest(task.url).apply {
+        val cleanUrl = UrlInspector.normalizeUrl(task.url)
+        val req = YoutubeDLRequest(cleanUrl).apply {
             addOption("--no-playlist")
             addOption("--continue")
             addOption("--no-mtime")
+            // ضروري لأن --print يفعّل --quiet تلقائياً ويخفي التقدم والدمج بدون هذين الخيارين
+            addOption("--no-quiet")
+            addOption("--progress")
             addOption("--newline")
             addOption("--no-colors")
+            // منع تسجيل البث المباشر النشط بالخطأ لحماية الباقة
+            addOption("--match-filter", "!is_live")
             addOption("--force-ipv4")
             addOption("--trim-filenames", "140")
             addOption("--socket-timeout", "15")
@@ -131,6 +137,9 @@ object YtDlpRequestBuilder {
 
         if (config.cookiesFilePath.isNotBlank() && File(config.cookiesFilePath).exists()) {
             req.addOption("--cookies", config.cookiesFilePath)
+            if (config.cookieUserAgent.isNotBlank()) {
+                req.addOption("--user-agent", config.cookieUserAgent)
+            }
         }
 
         return req

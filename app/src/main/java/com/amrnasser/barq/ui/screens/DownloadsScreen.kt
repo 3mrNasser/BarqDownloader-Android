@@ -162,7 +162,6 @@ fun DownloadsScreen(vm: BarqViewModel) {
             }
         }
 
-        // بطاقة إدخال الرابط والأزرار السريعة
         Surface(
             shape = RoundedCornerShape(12.dp),
             color = pal.card,
@@ -515,6 +514,7 @@ private fun DownloadTaskCard(
     }
     val (badgeBg, badgeFg) = BarqThemes.badgeColors(badgeKey, pal.isDark)
     val canEdit = task.status != DownloadStatus.DOWNLOADING && task.status != DownloadStatus.COMPLETED
+    var expandDetail by remember(task.id) { mutableStateOf(false) }
 
     Surface(
         shape = RoundedCornerShape(if (isChild) 9.dp else 12.dp),
@@ -565,11 +565,11 @@ private fun DownloadTaskCard(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     text = task.detailText,
-                    color = pal.textMuted,
+                    color = if (task.status == DownloadStatus.FAILED) pal.warnText else pal.textMuted,
                     fontSize = 11.5.sp,
-                    maxLines = 2,
+                    maxLines = if (expandDetail) 12 else 2,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.weight(1f).clickable { expandDetail = !expandDetail }
                 )
                 if (canEdit) {
                     IconButton(onClick = onEdit, modifier = Modifier.size(34.dp)) {

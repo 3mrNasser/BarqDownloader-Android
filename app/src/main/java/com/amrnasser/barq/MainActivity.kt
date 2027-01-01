@@ -323,7 +323,7 @@ private fun BarqRootScreen(vm: BarqViewModel) {
     if (showCookieWeb) {
         CookieLoginDialog(
             lang = cfg.language,
-            onSaved = { path, count -> vm.onWebCookiesSaved(path, count) },
+            onSaved = { path, count, ua -> vm.onWebCookiesSaved(path, count, ua) },
             onError = { msg -> vm.showCookieError(msg) },
             onDismiss = { vm.setShowCookieWebDialog(false) }
         )
